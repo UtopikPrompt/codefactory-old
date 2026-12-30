@@ -281,7 +281,7 @@ def test_ci_workflow_helm_configuration(tmp_path):
     ]
     assert environment["CHART_EXPECTED_IMAGES"].splitlines() == [
         "ghcr.io/utopikprompt/codefactory-gateway@sha256:9032726b040f7d4b91ed6add5846732bbc41caed2f31c98d5b941139c3dfc32b",
-        "ghcr.io/utopikprompt/codefactory-management@sha256:443821b66c619341747fc85e184343a9629b3731d0381e29214101b433101f7a",
+        "ghcr.io/utopikprompt/codefactory-management@sha256:e584de07fab9529d10f92dd123b06749d1921f8e750aff92b63d98e5508a0004",
         "ghcr.io/utopikprompt/codefactory-supervisor@sha256:562dc64c74dd91f624bab357208bb13a3ef830c42e9b0cfd7d7b5791bf296601",
         "ghcr.io/utopikprompt/codefactory-worker@sha256:745b15d59705471c02707e5f8910d90ed4bae24d2d160c67151c252ff80d6444",
     ]

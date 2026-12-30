@@ -134,7 +134,7 @@ agentCatalog:
 
 management:
   enabled: false
-  image: "ghcr.io/utopikprompt/codefactory-management@sha256:443821b66c619341747fc85e184343a9629b3731d0381e29214101b433101f7a"
+  image: "ghcr.io/utopikprompt/codefactory-management@sha256:e584de07fab9529d10f92dd123b06749d1921f8e750aff92b63d98e5508a0004"
   imagePullPolicy: IfNotPresent
   github:
     clientId: ""
