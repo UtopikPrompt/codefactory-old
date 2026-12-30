@@ -24,10 +24,10 @@ env:
   CHART_VALUES_FILE: helm/orchestrator/example.values.yaml
   CHART_SET_VALUES: management.enabled=true
   CHART_EXPECTED_IMAGES: |
-    registry.example.invalid/codefactory-gateway@sha256:3333333333333333333333333333333333333333333333333333333333333333
-    registry.example.invalid/codefactory-management@sha256:4444444444444444444444444444444444444444444444444444444444444444
-    registry.example.invalid/codefactory-supervisor@sha256:1111111111111111111111111111111111111111111111111111111111111111
-    registry.example.invalid/codefactory-worker@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    ghcr.io/utopikprompt/codefactory-gateway@sha256:9032726b040f7d4b91ed6add5846732bbc41caed2f31c98d5b941139c3dfc32b
+    ghcr.io/utopikprompt/codefactory-management@sha256:443821b66c619341747fc85e184343a9629b3731d0381e29214101b433101f7a
+    ghcr.io/utopikprompt/codefactory-supervisor@sha256:562dc64c74dd91f624bab357208bb13a3ef830c42e9b0cfd7d7b5791bf296601
+    ghcr.io/utopikprompt/codefactory-worker@sha256:745b15d59705471c02707e5f8910d90ed4bae24d2d160c67151c252ff80d6444
   REGISTRY: ghcr.io
   PUBLISH_IMAGES: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.GHCR_PUBLISH_ENABLED == 'true' }}
 

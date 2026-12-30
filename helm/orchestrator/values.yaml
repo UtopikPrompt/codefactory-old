@@ -18,8 +18,7 @@ githubAuth:
 # Supervisor (codefactory-supervisor) Deployment — the resident LangGraph loop.
 # Shared values for both the supervisor and task-acceptor resources.
 supervisor:
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-supervisor@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  image: "ghcr.io/utopikprompt/codefactory-supervisor@sha256:562dc64c74dd91f624bab357208bb13a3ef830c42e9b0cfd7d7b5791bf296601"
   imagePullPolicy: Always
   replicas: 1
   labels:
@@ -61,8 +60,7 @@ supervisor:
 # are grouped here.
 worker:
   name: worker
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-worker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  image: "ghcr.io/utopikprompt/codefactory-worker@sha256:745b15d59705471c02707e5f8910d90ed4bae24d2d160c67151c252ff80d6444"
   imagePullPolicy: Always
   labels:
     app: orchestrator
@@ -83,8 +81,7 @@ worker:
 # (e.g. `docker buildx build`), exactly like the supervisor and coder-worker
 # images. Overridable via values.
 gateway:
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-gateway@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  image: "ghcr.io/utopikprompt/codefactory-gateway@sha256:9032726b040f7d4b91ed6add5846732bbc41caed2f31c98d5b941139c3dfc32b"
   imagePullPolicy: IfNotPresent
   transportMode: edge-tls
   ingress:
@@ -137,8 +134,7 @@ agentCatalog:
 
 management:
   enabled: false
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-management@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+  image: "ghcr.io/utopikprompt/codefactory-management@sha256:443821b66c619341747fc85e184343a9629b3731d0381e29214101b433101f7a"
   imagePullPolicy: IfNotPresent
   github:
     clientId: ""
