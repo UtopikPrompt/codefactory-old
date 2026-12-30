@@ -36,6 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     bubblewrap \
     ca-certificates \
+    && chmod 4755 /usr/bin/bwrap \
+    && test "$(stat -c '%a' /usr/bin/bwrap)" = "4755" \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies from the build stage.

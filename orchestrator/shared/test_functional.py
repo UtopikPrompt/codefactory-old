@@ -85,6 +85,15 @@ def test_portal_tls_and_release_readiness_render_from_the_chart():
     ]["paths"]
     assert portal_paths[0]["path"] == "/"
     assert portal_paths[0]["backend"]["service"]["port"]["number"] == 8081
+    worker = next(
+        item for item in resources
+        if item.get("kind") == "ConfigMap"
+        and item["metadata"]["name"] == "orchestrator-worker"
+    )
+    worker_spec = json.loads(worker["data"]["job-spec.json"])
+    assert worker_spec["template"]["spec"]["containers"][0]["securityContext"][
+        "allowPrivilegeEscalation"
+    ] is True
     assert not any(item.get("kind") == "Secret" for item in resources)
 
 
