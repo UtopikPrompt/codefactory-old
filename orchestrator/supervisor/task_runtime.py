@@ -81,7 +81,7 @@ EVENT_REASONS = {
     "pr-policy-required", "pr-base-branch-not-allowed", "pr-reviewer-policy-invalid",
     "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
     "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
-    "judge-rejected", "checkpoint-store-unavailable",
+    "judge-rejected", "checkpoint-store-unavailable", "human-feedback-revision",
 }
 EVENT_TOPICS = ("tests", "correctness", "security", "scope", "patch-integrity")
 
@@ -207,6 +207,7 @@ def failure_feedback(stage, reason, attempt, review="", edit_rejections=None):
         "coder-http-error", "worker-result-timeout", "worker-candidate-failed",
         "candidate-patch-edits-mismatch", "candidate-edit-set-mismatch",
         "candidate-validation-not-passed", "task-execution-failed",
+        "human-feedback-revision",
     }
     code = str(reason).split(":", 1)[0]
     feedback = {"stage": stage, "attempt": min(MAX_TOTAL_ATTEMPTS, max(1, int(attempt))),

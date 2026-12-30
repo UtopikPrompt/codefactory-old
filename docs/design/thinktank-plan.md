@@ -117,7 +117,7 @@ processing; it does not mean the task is complete.
 
 | Method | Endpoint | CURRENT v2 purpose |
 | --- | --- | --- |
-| `POST` | `/api/v1/tasks/spawn` | Register an OIDC- or management-authorized task in gateway-owned SQLite v2. |
+| `POST` | `/api/v1/tasks/spawn` | Register an OIDC- or management-authorized task in gateway-owned SQLite v3. |
 | `GET` | `/api/v1/tasks/{task_id}` | Read `queued`, `running`, `completed`, or `failed` state and the persisted result. |
 | `POST` | `/api/v1/tasks/{task_id}/broker` | Exchange the active sealed task capability for a read-only repository token. |
 | `POST` | `/api/v1/tasks/{task_id}` | Persist a worker candidate result using the sealed task capability. |

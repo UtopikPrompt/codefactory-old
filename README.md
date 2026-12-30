@@ -6,7 +6,7 @@ repository owns the gateway, management UI/API, supervisor, worker, and the
 
 ## Documentation status
 
-- **CURRENT:** source-verified gateway-owned task-state v2, RS256 capabilities,
+- **CURRENT:** source-verified gateway-owned task-state v3, RS256 capabilities,
   and an externally provisioned `secretRefs.taskCapability` key pair. The
   supervisor alone has the private key; the gateway has only the public key.
 - **CURRENT source, dirty/unreleasable:** the task-capability implementation is
@@ -16,9 +16,13 @@ repository owns the gateway, management UI/API, supervisor, worker, and the
   PR-comment/review callbacks. Their routes and contracts are not implemented or
   inferred here. GitHub-specific Actions intake and direct GitHub API
   publication remain separate from that target.
+- **THINKTANK MVP:** see [Code Factory thinktank overview](docs/design/codefactory-overview.md)
+  for the CF-D01–CF-D04 record, gate/feedback/module/audit implementation scope,
+  and proposal statuses.
 
 - Runtime components: `orchestrator/`
 - Application chart: `helm/orchestrator/`
+- Inference consumer contract: `docs/design/inference-integration.md`
 - Infrastructure selection and deployment operations: the
 	[infra-codefactory repository](https://github.com/UtopikLab/infra-codefactory)
 

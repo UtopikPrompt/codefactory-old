@@ -11,8 +11,8 @@ import urllib.parse
 import urllib.request
 from pathlib import PurePosixPath
 
+from gateway_broker import GatewayBroker, broker_authorization
 from task_runtime import validate_task_id
-from gateway_broker import GatewayBroker
 
 DOCUMENTATION_ROOT_FILES = {"README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "CODE_OF_CONDUCT.md"}
 
@@ -296,7 +296,6 @@ def complete_via_gateway(task_id, status, runtime, details, urlopen):
     validate_task_id(task_id)
     body = json.dumps({"task_id": task_id, "status": status, **details}).encode()
     acceptor_url = (runtime or {}).get("acceptor_url", os.environ.get("ACCEPTOR_URL", "http://orchestrator-gateway:8000"))
-    from task_signing import broker_authorization
     token = broker_authorization()
     request = urllib.request.Request(
         acceptor_url.rstrip("/") + f"/api/v1/supervisor/tasks/{task_id}", data=body,

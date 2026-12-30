@@ -135,7 +135,7 @@ the sealed Bearer task capability through the result route. Reports return 200
 only after persistence. The worker retries delivery and exits unsuccessfully if persistence is not
 acknowledged; an old generic 202 response is not treated as success.
 
-SQLite v2 uses `TASK_DB_PATH` (chart path `/data/tasks/tasks-v2.sqlite3`),
+SQLite v3 uses `TASK_DB_PATH` (chart path `/data/tasks/tasks-v3.sqlite3`),
 `journal_mode=DELETE`,
 and transactional claims. Helm mounts a ReadWriteOnce PVC and uses one gateway replica
 with Recreate; use local/block-backed storage with SQLite-compatible locking, not an
@@ -149,7 +149,7 @@ Use the workflow's manual `retry_task_id` action for an intentional new attempt,
 as described in [task lifecycle](credential-separation.md#task-lifecycle).
 
 Terminal worker and supervisor results are persisted directly in gateway-owned
-task-state v2. There is no post-result credential cleanup or label/comment
+task-state v3. There is no post-result credential cleanup or label/comment
 projection. The task capability expires by JWT lifetime, while GitHub installation
 tokens retain GitHub's independent expiry. Partial-restore ownership and v2 DB
 replacement are described in the migration guide.

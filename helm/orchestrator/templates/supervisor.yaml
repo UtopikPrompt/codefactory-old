@@ -8,6 +8,8 @@ metadata:
   name: {{ .Chart.Name }}-supervisor
   namespace: {{ .Release.Namespace }}
   labels:
+    app.kubernetes.io/managed-by: Helm
+  labels:
     app: orchestrator
     component: supervisor
     app.kubernetes.io/managed-by: Helm
@@ -151,12 +153,16 @@ kind: ServiceAccount
 metadata:
   name: {{ .Chart.Name }}-supervisor
   namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Chart.Name }}-supervisor
   namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -170,6 +176,8 @@ kind: RoleBinding
 metadata:
   name: {{ .Chart.Name }}-supervisor
   namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
 subjects:
   - kind: ServiceAccount
     name: {{ .Chart.Name }}-supervisor

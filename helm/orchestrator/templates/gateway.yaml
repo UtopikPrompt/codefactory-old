@@ -12,6 +12,7 @@ metadata:
   labels:
     app: orchestrator
     component: gateway
+    app.kubernetes.io/managed-by: Helm
 spec:
   replicas: 1
   strategy:
@@ -76,7 +77,7 @@ spec:
             - name: GATEWAY_TRANSPORT_MODE
               value: {{ .Values.gateway.transportMode | quote }}
             - name: TASK_DB_PATH
-              value: /data/tasks/tasks-v2.sqlite3
+              value: /data/tasks/tasks-v3.sqlite3
             - name: TASK_SIGNING_PUBLIC_KEY_FILE
               value: /etc/codefactory/task-signing/public.pem
             - name: POD_NAMESPACE
@@ -193,6 +194,7 @@ metadata:
   labels:
     app: orchestrator
     component: gateway
+    app.kubernetes.io/managed-by: Helm
 spec:
   selector:
     app: orchestrator
@@ -210,3 +212,5 @@ kind: ServiceAccount
 metadata:
   name: {{ .Chart.Name }}-gateway
   namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm

@@ -8,6 +8,8 @@ version: 0.1.0
 appVersion: "0.1.0"
 annotations:
   license: MIT
+  codefactory.utopiklab.com/responsibility: application-runtime
+  codefactory.utopiklab.com/governance: "Cluster selection, namespaces, storage binding, TLS, credentials, and release authorization belong to infra-codefactory."
 keywords:
 - orchestrator
 - langgraph

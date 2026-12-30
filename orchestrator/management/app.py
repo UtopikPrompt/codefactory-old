@@ -359,7 +359,7 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             "pr-policy-required", "pr-base-branch-not-allowed", "pr-reviewer-policy-invalid",
             "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
             "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
-            "judge-rejected",
+            "judge-rejected", "human-feedback-revision",
         }
         topics = ("tests", "correctness", "security", "scope", "patch-integrity")
         safe_events = []

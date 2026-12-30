@@ -281,7 +281,7 @@ service token is an intentionally trusted operator-service credential with broad
 task status access; repository submission is still bounded by App policy. This
 is not multi-tenant isolation. Separate gateways/namespaces for distinct trust domains.
 
-**CURRENT:** the gateway owns task-state SQLite v2 and creates no task-specific
+**CURRENT:** the gateway owns task-state SQLite v3 and creates no task-specific
 Secret object. The
 supervisor signs short-lived RS256 `supervisor-broker` JWTs for its control-plane
 requests and a task/attempt-bound RS256 `task-capability` JWT after claiming a

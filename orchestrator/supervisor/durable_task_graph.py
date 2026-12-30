@@ -1,4 +1,4 @@
-"""LangGraph stages over the gateway-owned v2 broker state."""
+"""LangGraph stages over the gateway-owned v3 broker state."""
 
 import asyncio
 import json
@@ -7,7 +7,12 @@ import time
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from task_runtime import failure_feedback, review_topics, safe_judge_review, validate_task_id
+from task_runtime import (
+    failure_feedback,
+    review_topics,
+    safe_judge_review,
+    validate_task_id,
+)
 
 WORKFLOW_SCHEMA_VERSION = 2
 

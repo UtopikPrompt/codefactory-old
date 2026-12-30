@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import hmac
+import importlib.util
 import ipaddress
 import json
 import logging
@@ -13,6 +14,7 @@ import urllib.request
 import uuid
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import agent_config
@@ -43,7 +45,15 @@ from security import (
 )
 from task_api import TaskAPI
 from task_store import connect_task_database
-import task_signing
+
+_task_signing_spec = importlib.util.spec_from_file_location(
+    "codefactory_gateway_task_signing",
+    Path(__file__).with_name("task_signing.py"),
+)
+if _task_signing_spec is None or _task_signing_spec.loader is None:
+    raise RuntimeError("task-signing-module-unavailable")
+task_signing = importlib.util.module_from_spec(_task_signing_spec)
+_task_signing_spec.loader.exec_module(task_signing)
 
 __all__ = ["copy", "hashlib", "parse_qs", "re", "task_signing", "uuid"]
 
@@ -85,7 +95,7 @@ def _identity(payload):
 
 
 def _task_db():
-    path = os.environ.get("TASK_DB_PATH", "/data/tasks/tasks-v2.sqlite3")
+    path = os.environ.get("TASK_DB_PATH", "/data/tasks/tasks-v3.sqlite3")
     db = connect_task_database(path, DB_INIT_LOCK)
     try:
         agent_config.initialize(db, os.environ)
@@ -165,7 +175,7 @@ TASKS_BY_STATUS = Gauge(
 
 def _refresh_task_state_metrics():
     TASKS_BY_STATUS.clear()
-    path = os.environ.get("TASK_DB_PATH", "/data/tasks/tasks-v2.sqlite3")
+    path = os.environ.get("TASK_DB_PATH", "/data/tasks/tasks-v3.sqlite3")
     if not os.path.exists(path):
         return
     db = _task_db()
@@ -278,6 +288,28 @@ class Handler(BaseHTTPRequestHandler):
                 db.close()
             return
 
+        if urlsplit(path).path == "/api/v1/modules":
+            if not self._authorized():
+                self._json(401, {"error": "unauthorized"})
+                return
+            self._task_api().list_modules()
+            return
+
+        if urlsplit(path).path == "/api/v1/audit":
+            if not self._authorized():
+                self._json(401, {"error": "unauthorized"})
+                return
+            self._task_api().audit_records()
+            return
+
+        if (urlsplit(path).path.startswith("/api/v1/tasks/")
+                and urlsplit(path).path.endswith("/audit")):
+            if not self._authorized():
+                self._json(401, {"error": "unauthorized"})
+                return
+            self._task_api().audit_records()
+            return
+
         if (urlsplit(path).path.startswith("/api/v1/supervisor/tasks/")
                 and urlsplit(path).path.endswith("/state")):
             self._task_api().broker_state()
@@ -309,12 +341,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_post(self):
         path = urlsplit(self.path).path
+        management_endpoint = (
+            path == "/api/v1/issues/snapshot"
+            or path == "/api/v1/modules/register"
+            or (path.startswith("/api/v1/tasks/")
+                and path.endswith(("/preflight", "/quality", "/feedback")))
+        )
         task_callback = (path.startswith("/api/v1/tasks/") and path != "/api/v1/tasks/spawn"
-                 and not path.endswith("/retry"))
+                 and not path.endswith("/retry") and not management_endpoint)
         supervisor_endpoint = path.startswith("/api/v1/supervisor/tasks/")
         try:
             if "X-Repository-Token" in self.headers:
                 self._json(400, {"error": "repository-token-header-unsupported"})
+                return
+            if management_endpoint and not self._authorized():
+                self._json(401, {"error": "unauthorized"})
                 return
             if not task_callback and not supervisor_endpoint and not self._authorized():
                 self._json(401, {"error": "unauthorized"})
@@ -353,6 +394,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, agent_config.apply(db, payload["draft"], payload["actor"]))
                 finally:
                     db.close()
+            elif path == "/api/v1/issues/snapshot":
+                self._task_api().issue_snapshot(payload)
+            elif path == "/api/v1/modules/register":
+                self._task_api().register_module(payload)
+            elif path.endswith(("/preflight", "/quality")):
+                self._task_api().gate_verdict(payload)
+            elif path.endswith("/feedback"):
+                self._task_api().feedback_record(payload)
             elif urlsplit(self.path).path == "/api/v1/tasks/spawn":
                 self._spawn(payload)
             elif urlsplit(self.path).path.startswith("/api/v1/supervisor/tasks/"):

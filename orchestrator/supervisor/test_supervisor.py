@@ -7,7 +7,6 @@ logic, which are deterministic and do not require a running inference server.
 import asyncio
 import difflib
 import hashlib
-import importlib.util
 import json
 import sqlite3
 import subprocess
@@ -308,9 +307,11 @@ def test_judge_review_summary_is_bounded_and_rejects_sensitive_or_verbatim_text(
 ])
 def test_completion_url_uses_pinned_runtime_or_current_fallback(monkeypatch, runtime, expected_host):
     monkeypatch.setenv("ACCEPTOR_URL", "https://current.example.com")
-    import task_signing
-
-    monkeypatch.setattr(task_signing, "broker_authorization", lambda: "Bearer signed-supervisor")
+    monkeypatch.setattr(
+        supervisor_module._candidate_workflow,
+        "broker_authorization",
+        lambda: "Bearer signed-supervisor",
+    )
     requests = []
 
     class Response:

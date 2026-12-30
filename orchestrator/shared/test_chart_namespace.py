@@ -277,6 +277,7 @@ def test_namespace_is_not_a_chart_value():
         assert "namespace" not in yaml.safe_load((CHART / filename).read_text())
     schema = yaml.safe_load((CHART / "values.schema.json").read_text())
     assert "namespace" not in schema["properties"]
+    assert not {"global", "IMAGE", "WORKER_IMAGE", "nvidia-device-plugin", "orchestrator"} & schema["properties"].keys()
 
 
 def test_judge_url_and_review_margin_render():
@@ -781,6 +782,25 @@ def test_task_state_static_storage_is_opt_in_prebound_with_delete_policy(tmp_pat
     for item in storage.values():
         assert "annotations" not in item["metadata"]
         assert item["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "Helm"
+
+
+def test_chart_resources_use_only_standard_helm_managed_label():
+    rendered = subprocess.run(
+        ["helm", "template", "orchestrator", str(CHART), "--namespace", "orchestrator"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "app.k8s.io/managed-by" not in rendered.stdout
+    resources = [item for item in yaml.safe_load_all(rendered.stdout) if item]
+    managed_resources = [
+        item for item in resources
+        if item.get("kind") in {"Deployment", "Ingress", "PersistentVolumeClaim",
+                                 "Service", "ServiceAccount"}
+    ]
+    assert managed_resources
+    assert all(
+        item["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by") == "Helm"
+        for item in managed_resources
+    )
 
 
 @pytest.mark.parametrize("field,value", [

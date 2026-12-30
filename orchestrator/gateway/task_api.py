@@ -1,5 +1,6 @@
-"""Gateway v2 task intake, broker, replay, and atomic result operations."""
+"""Gateway v3 task intake, broker, replay, and atomic result operations."""
 
+import hashlib
 import json
 import re
 import time
@@ -18,6 +19,7 @@ EVENT_REASONS = {
     "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
     "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
     "judge-rejected", "checkpoint-store-unavailable",
+    "human-feedback-revision",
 }
 EVENT_TOPICS = ("tests", "correctness", "security", "scope", "patch-integrity")
 FAILURE_DETAIL_CODES = {
@@ -144,6 +146,32 @@ def coordination_summary(task):
     return {"plan_recorded": bool(task["plan"]), "latest_feedback": feedback}
 
 
+DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _safe_summary(value, maximum=500):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not 1 <= len(value) <= maximum or not value.isprintable():
+        return None
+    if re.search(r"bearer|api[-_ ]?key|token|password|secret|credential|private key",
+                 value, re.IGNORECASE):
+        return None
+    return value
+
+
+def _append_audit(db, task_id, actor, action, object_type, object_id, payload):
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    db.execute("""INSERT INTO audit_ledger(
+        audit_id,task_id,actor,action,object_type,object_id,digest,payload_json,created_at
+    ) VALUES(?,?,?,?,?,?,?,?,?)""", (
+        hashlib.sha256((canonical + "|" + str(time.time_ns())).encode()).hexdigest(),
+        task_id, actor, action, object_type, object_id,
+        hashlib.sha256(canonical.encode()).hexdigest(), canonical, time.time(),
+    ))
+
+
 class TaskAPI:
     def __init__(self, handler, gateway):
         self.handler = handler
@@ -216,6 +244,19 @@ class TaskAPI:
             if task is None:
                 handler._json(404, {"error": "task-not-found"})
                 return
+            issue_record = db.execute(
+                "SELECT event_id,snapshot_digest,ready_state,ready_at,ready_actor "
+                "FROM issue_records WHERE task_id=? ORDER BY created_at DESC LIMIT 1",
+                (task["task_id"],)).fetchone()
+            gates = db.execute(
+                "SELECT gate,verdict,revision_digest,patch_digest,evaluator,policy_version,"
+                "rationale,findings_json,evidence_json,created_at "
+                "FROM gate_verdicts WHERE task_id=? ORDER BY created_at DESC LIMIT 16",
+                (task["task_id"],)).fetchall()
+            feedback = db.execute(
+                "SELECT feedback_id,provider_event_id,kind,disposition,summary_digest,pr_url,created_at "
+                "FROM feedback_records WHERE task_id=? ORDER BY created_at DESC LIMIT 16",
+                (task["task_id"],)).fetchall()
             handler._json(200, {
                 "task_id": task["task_id"], "repo": task["repo"], "issue_number": task["issue"],
                 "status": task["status"], "result": json.loads(task["result"]) if task["result"] else None,
@@ -226,11 +267,413 @@ class TaskAPI:
                 "job": json.loads(task["job"]) if task["job"] else None,
                 "coordination": coordination_summary(task),
                 "events": operational_events(db, task["task_id"]),
+                "issue_record": dict(issue_record) if issue_record else None,
+                "gate_verdicts": [dict(row) for row in gates],
+                "feedback": [dict(row) for row in feedback],
             })
         except PermissionError:
             handler._json(403, {"error": "repository-mismatch"})
         finally:
             db.close()
+
+    def issue_snapshot(self, payload):
+        gateway, handler = self.gateway, self.handler
+        required = {"event_id", "repo", "issue_number", "snapshot"}
+        if set(payload) - required or not required.issubset(payload):
+            raise ValueError("invalid-issue-snapshot")
+        event_id = payload["event_id"]
+        repo = payload["repo"]
+        issue = payload["issue_number"]
+        snapshot = payload["snapshot"]
+        if (not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", event_id)
+                or not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                or type(issue) is not int or issue <= 0 or not isinstance(snapshot, dict)):
+            raise ValueError("invalid-issue-snapshot")
+        allowed = {"title", "body", "labels", "state", "html_url", "attachments", "ready",
+                   "ready_at", "ready_actor", "project"}
+        if set(snapshot) - allowed:
+            raise ValueError("invalid-issue-snapshot")
+        title = snapshot.get("title")
+        body = snapshot.get("body")
+        html_url = snapshot.get("html_url")
+        if ((title is not None and (not isinstance(title, str) or len(title) > 1024))
+                or (body is not None and (not isinstance(body, str) or len(body) > 65536))
+                or (html_url is not None and (not isinstance(html_url, str)
+                    or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*",
+                                        html_url, re.IGNORECASE)))
+                or snapshot.get("ready") not in (None, True, False)):
+            raise ValueError("invalid-issue-snapshot")
+        labels = snapshot.get("labels")
+        if labels is not None:
+            if not isinstance(labels, list) or len(labels) > 100:
+                raise ValueError("invalid-issue-snapshot")
+            labels = [label for label in labels if isinstance(label, str) and len(label) <= 128][:100]
+        attachments = snapshot.get("attachments")
+        if attachments is not None:
+            if not isinstance(attachments, list) or len(attachments) > 100:
+                raise ValueError("invalid-issue-snapshot")
+            attachments = [item for item in attachments if isinstance(item, dict)][:100]
+        project = snapshot.get("project")
+        if project is not None and not isinstance(project, dict):
+            raise ValueError("invalid-issue-snapshot")
+        ready_at = snapshot.get("ready_at")
+        ready_actor = snapshot.get("ready_actor")
+        if ((ready_at is not None and (not isinstance(ready_at, str) or len(ready_at) > 128))
+                or (ready_actor is not None and (not isinstance(ready_actor, str) or len(ready_actor) > 256))):
+            raise ValueError("invalid-issue-snapshot")
+        normalized = {
+            "title": title, "body": body, "labels": labels or [], "state": snapshot.get("state"),
+            "html_url": html_url, "attachments": attachments or [],
+            "ready": snapshot.get("ready"), "ready_at": ready_at, "ready_actor": ready_actor,
+            "project": project,
+        }
+        if not isinstance(normalized["state"], (str, type(None))) or (
+                isinstance(normalized["state"], str) and len(normalized["state"]) > 64):
+            raise ValueError("invalid-issue-snapshot")
+        canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+        digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+        db = gateway._task_db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT * FROM issue_records WHERE event_id=?", (event_id,)).fetchone()
+            if existing:
+                replay = (existing["repo"].lower() == repo.lower()
+                          and existing["issue"] == issue and existing["snapshot_digest"] == digest)
+                db.commit()
+                handler._json(200 if replay else 409, {
+                    "event_id": event_id, "snapshot_digest": digest, "replayed": replay,
+                    **({} if replay else {"error": "issue-snapshot-conflict"}),
+                })
+                return
+            now = time.time()
+            db.execute("""INSERT INTO issue_records(
+                event_id,task_id,repo,issue,snapshot_digest,snapshot_json,ready_state,
+                ready_at,ready_actor,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+                event_id, None, repo, issue, digest, canonical,
+                "ready" if snapshot.get("ready") is True else "not-ready" if snapshot.get("ready") is False else None,
+                ready_at, ready_actor, now, now,
+            ))
+            _append_audit(db, None, "issue-manager", "snapshot-recorded", "issue", event_id, {
+                "repo": repo, "issue": issue, "snapshot_digest": digest,
+            })
+            db.commit()
+            handler._json(202, {"event_id": event_id, "snapshot_digest": digest, "replayed": False})
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def gate_verdict(self, payload):
+        gateway, handler = self.gateway, self.handler
+        task_id = self._task_id(prefix="/api/v1/tasks/")
+        gate = gateway.urlsplit(handler.path).path.rsplit("/", 1)[-1]
+        if gate not in ("preflight", "quality"):
+            raise ValueError("invalid-gate")
+        required = {"verdict", "revision_digest", "evaluator", "policy_version", "rationale",
+                    "findings", "evidence"}
+        if set(payload) - required or not required.issubset(payload):
+            raise ValueError("invalid-gate-verdict")
+        verdict = payload["verdict"]
+        allowed = {"preflight": {"ACCEPT", "REVISE", "BLOCK"},
+                   "quality": {"PASS", "REVISE", "BLOCK"}}[gate]
+        revision_digest = payload["revision_digest"]
+        evaluator = payload["evaluator"]
+        policy_version = payload["policy_version"]
+        rationale = _safe_summary(payload["rationale"], 2000)
+        findings = payload["findings"]
+        evidence = payload["evidence"]
+        if (verdict not in allowed or not isinstance(revision_digest, str)
+                or not DIGEST.fullmatch(revision_digest)
+                or not isinstance(evaluator, str) or len(evaluator) > 128
+                or not re.fullmatch(r"[A-Za-z0-9._:@/-]{1,128}", evaluator)
+                or not isinstance(policy_version, str) or len(policy_version) > 128
+                or not re.fullmatch(r"[A-Za-z0-9._:+/-]{1,128}", policy_version)
+                or rationale is None or not isinstance(findings, list) or len(findings) > 50
+                or not isinstance(evidence, list) or len(evidence) > 50):
+            raise ValueError("invalid-gate-verdict")
+        findings = [item for item in findings if isinstance(item, str) and len(item) <= 500][:50]
+        evidence = [item for item in evidence if isinstance(item, str) and len(item) <= 500][:50]
+        if len(findings) != len(payload["findings"]) or len(evidence) != len(payload["evidence"]):
+            raise ValueError("invalid-gate-verdict")
+        db = gateway._task_db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            task = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if not task:
+                db.rollback()
+                handler._json(404, {"error": "task-not-found"})
+                return
+            patch_digest = None
+            if gate == "preflight":
+                plan = task["plan"]
+                if not plan:
+                    db.rollback()
+                    handler._json(409, {"error": "gate-revision-unavailable"})
+                    return
+                expected = "sha256:" + hashlib.sha256(plan.encode()).hexdigest()
+                if revision_digest != expected:
+                    db.rollback()
+                    handler._json(409, {"error": "gate-revision-mismatch"})
+                    return
+            else:
+                candidate = json.loads(task["result"] or "{}")
+                patch = candidate.get("patch")
+                validation = candidate.get("validation")
+                if not isinstance(patch, str) or not patch:
+                    db.rollback()
+                    handler._json(409, {"error": "gate-patch-unavailable"})
+                    return
+                patch_digest = "sha256:" + hashlib.sha256(patch.encode()).hexdigest()
+                if revision_digest != patch_digest:
+                    db.rollback()
+                    handler._json(409, {"error": "gate-revision-mismatch"})
+                    return
+                if not isinstance(validation, dict) or validation.get("status") != "passed":
+                    db.rollback()
+                    handler._json(409, {"error": "gate-evidence-not-passed"})
+                    return
+            canonical = json.dumps({
+                "gate": gate, "verdict": verdict, "revision_digest": revision_digest,
+                "patch_digest": patch_digest, "evaluator": evaluator,
+                "policy_version": policy_version, "rationale": rationale,
+                "findings": findings, "evidence": evidence,
+            }, sort_keys=True, separators=(",", ":"))
+            verdict_id = "v-" + hashlib.sha256((task_id + "|" + canonical).encode()).hexdigest()[:32]
+            existing = db.execute("SELECT * FROM gate_verdicts WHERE verdict_id=?", (verdict_id,)).fetchone()
+            if existing:
+                db.commit()
+                handler._json(200, {"verdict_id": verdict_id, "task_id": task_id,
+                                    "gate": gate, "verdict": verdict, "replayed": True})
+                return
+            db.execute("""INSERT INTO gate_verdicts(
+                verdict_id,task_id,gate,verdict,revision_digest,patch_digest,evaluator,
+                policy_version,rationale,findings_json,evidence_json,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                verdict_id, task_id, gate, verdict, revision_digest, patch_digest, evaluator,
+                policy_version, rationale, json.dumps(findings, sort_keys=True),
+                json.dumps(evidence, sort_keys=True), time.time(),
+            ))
+            _append_audit(db, task_id, evaluator, "gate-verdict-recorded", "gate-verdict",
+                          verdict_id, {"gate": gate, "verdict": verdict,
+                                       "revision_digest": revision_digest,
+                                       "patch_digest": patch_digest,
+                                       "policy_version": policy_version})
+            db.commit()
+            handler._json(202, {"verdict_id": verdict_id, "task_id": task_id,
+                                "gate": gate, "verdict": verdict, "replayed": False})
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def feedback_record(self, payload):
+        gateway, handler = self.gateway, self.handler
+        task_id = self._task_id(prefix="/api/v1/tasks/")
+        required = {"provider_event_id", "kind", "disposition", "summary"}
+        if set(payload) - required - {"pr_url"} or not required.issubset(payload):
+            raise ValueError("invalid-feedback")
+        event_id = payload["provider_event_id"]
+        kind = payload["kind"]
+        disposition = payload["disposition"]
+        summary = _safe_summary(payload["summary"], 2000)
+        pr_url = payload.get("pr_url")
+        if (not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", event_id)
+                or kind not in ("comment", "review", "question")
+                or disposition not in ("in_scope", "out_of_scope", "answer_only")
+                or summary is None
+                or (pr_url is not None and (not isinstance(pr_url, str)
+                    or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*",
+                                        pr_url, re.IGNORECASE)))):
+            raise ValueError("invalid-feedback")
+        digest = "sha256:" + hashlib.sha256(summary.encode()).hexdigest()
+        db = gateway._task_db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            task = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if not task:
+                db.rollback()
+                handler._json(404, {"error": "task-not-found"})
+                return
+            existing = db.execute(
+                "SELECT * FROM feedback_records WHERE task_id=? AND provider_event_id=?",
+                (task_id, event_id)).fetchone()
+            if existing:
+                replay = (existing["kind"] == kind and existing["disposition"] == disposition
+                          and existing["summary_digest"] == digest
+                          and existing["pr_url"] == pr_url)
+                db.commit()
+                handler._json(200 if replay else 409, {
+                    "feedback_id": existing["feedback_id"], "replayed": replay,
+                    **({} if replay else {"error": "feedback-conflict"}),
+                })
+                return
+            feedback_id = "f-" + hashlib.sha256((task_id + "|" + event_id).encode()).hexdigest()[:32]
+            db.execute("""INSERT INTO feedback_records(
+                feedback_id,task_id,provider_event_id,kind,disposition,summary,summary_digest,pr_url,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?)""", (
+                feedback_id, task_id, event_id, kind, disposition, summary, digest, pr_url, time.time(),
+            ))
+            if disposition == "in_scope":
+                feedback = json.dumps({
+                    "stage": "supervisor", "attempt": max(1, min(8, task["attempts"])),
+                    "reason": "human-feedback-revision",
+                    "review_topics": [],
+                }, sort_keys=True)
+                db.execute("UPDATE tasks SET retry_feedback=?,updated_at=? WHERE task_id=?",
+                           (feedback, time.time(), task_id))
+            _append_audit(db, task_id, "issue-or-pr-human", "feedback-recorded", "feedback",
+                          feedback_id, {"provider_event_id": event_id, "kind": kind,
+                                        "disposition": disposition, "summary_digest": digest,
+                                        "pr_url": pr_url})
+            db.commit()
+            handler._json(202, {"feedback_id": feedback_id, "task_id": task_id,
+                                "disposition": disposition, "replayed": False})
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def register_module(self, payload):
+        gateway, handler = self.gateway, self.handler
+        required = {"name", "api_version", "status", "config_digest", "owner"}
+        if set(payload) - required or not required.issubset(payload):
+            raise ValueError("invalid-module-registration")
+        name = payload["name"]
+        api_version = payload["api_version"]
+        status = payload["status"]
+        config_digest = payload["config_digest"]
+        owner = payload["owner"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name)
+                or not isinstance(api_version, str) or not re.fullmatch(r"[A-Za-z0-9._:+/-]{1,128}", api_version)
+                or status not in ("active", "disabled", "blocked")
+                or not isinstance(config_digest, str) or not DIGEST.fullmatch(config_digest)
+                or not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9._:@/-]{1,128}", owner)):
+            raise ValueError("invalid-module-registration")
+        db = gateway._task_db()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            existing = db.execute("SELECT * FROM module_registry WHERE module_name=?", (name,)).fetchone()
+            if existing:
+                replay = (existing["api_version"] == api_version
+                          and existing["status"] == status
+                          and existing["config_digest"] == config_digest
+                          and existing["owner"] == owner)
+                if replay:
+                    db.commit()
+                    handler._json(200, {"name": name, "replayed": True})
+                    return
+                db.execute("""UPDATE module_registry SET api_version=?,status=?,config_digest=?,
+                    owner=?,updated_at=? WHERE module_name=?""",
+                           (api_version, status, config_digest, owner, now, name))
+                _append_audit(db, None, owner, "module-registration-updated", "module", name, {
+                    "api_version": api_version, "status": status, "config_digest": config_digest,
+                })
+                db.commit()
+                handler._json(200, {"name": name, "api_version": api_version,
+                                    "status": status, "replayed": False})
+                return
+            db.execute("""INSERT INTO module_registry(
+                module_name,api_version,status,config_digest,owner,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?)""", (name, api_version, status, config_digest, owner, now, now))
+            _append_audit(db, None, owner, "module-registered", "module", name, {
+                "api_version": api_version, "status": status, "config_digest": config_digest,
+            })
+            db.commit()
+            handler._json(202, {"name": name, "api_version": api_version,
+                                "status": status, "replayed": False})
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def list_modules(self):
+        db = self.gateway._task_db()
+        try:
+            rows = db.execute(
+                "SELECT module_name,api_version,status,config_digest,owner,created_at,updated_at "
+                "FROM module_registry ORDER BY module_name").fetchall()
+            self.handler._json(200, {"modules": [dict(row) for row in rows]})
+        finally:
+            db.close()
+
+    def audit_records(self):
+        task_id = None
+        path = self.gateway.urlsplit(self.handler.path).path
+        if path.startswith("/api/v1/tasks/") and path.endswith("/audit"):
+            task_id = path.removeprefix("/api/v1/tasks/").removesuffix("/audit")
+            task_id = self.gateway._validate_assigned_task_id(task_id)
+        db = self.gateway._task_db()
+        try:
+            if task_id:
+                rows = db.execute(
+                    "SELECT audit_id,task_id,actor,action,object_type,object_id,digest,created_at "
+                    "FROM audit_ledger WHERE task_id=? ORDER BY created_at DESC LIMIT 128",
+                    (task_id,)).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT audit_id,task_id,actor,action,object_type,object_id,digest,created_at "
+                    "FROM audit_ledger ORDER BY created_at DESC LIMIT 128").fetchall()
+            self.handler._json(200, {"audit": [dict(row) for row in rows]})
+        finally:
+            db.close()
+
+    def _record_spawn_issue(self, db, task_id, repo, issue, payload, token):
+        remote = {}
+        try:
+            remote = self.gateway._github(
+                "GET", f"/repos/{repo}/issues/{issue}", token=token)
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            remote = {}
+        if not isinstance(remote, dict):
+            remote = {}
+        snapshot = {
+            "title": remote.get("title") if isinstance(remote.get("title"), str) else payload.get("issue_title"),
+            "body": remote.get("body") if isinstance(remote.get("body"), str) else payload.get("issue_body"),
+            "labels": [label.get("name") for label in remote.get("labels", [])
+                       if isinstance(label, dict) and isinstance(label.get("name"), str)]
+                      if isinstance(remote.get("labels"), list) else payload.get("issue_labels", []),
+            "state": remote.get("state") if isinstance(remote.get("state"), str) else payload.get("issue_state"),
+            "html_url": remote.get("html_url") if isinstance(remote.get("html_url"), str)
+                        else payload.get("issue_url"),
+            "attachments": [],
+            "ready": payload.get("ready"),
+            "ready_at": payload.get("ready_at"),
+            "ready_actor": payload.get("ready_actor"),
+            "project": payload.get("project"),
+        }
+        for key, maximum in (("title", 1024), ("body", 65536)):
+            if not isinstance(snapshot[key], str):
+                snapshot[key] = None
+            elif len(snapshot[key]) > maximum:
+                snapshot[key] = snapshot[key][:maximum]
+        if not isinstance(snapshot["labels"], list):
+            snapshot["labels"] = []
+        snapshot["labels"] = [label for label in snapshot["labels"]
+                              if isinstance(label, str) and len(label) <= 128][:100]
+        canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+        digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+        event_id = "task-" + task_id
+        existing = db.execute("SELECT event_id FROM issue_records WHERE event_id=?", (event_id,)).fetchone()
+        if existing:
+            return
+        now = time.time()
+        db.execute("""INSERT INTO issue_records(
+            event_id,task_id,repo,issue,snapshot_digest,snapshot_json,ready_state,
+            ready_at,ready_actor,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+            event_id, task_id, repo, issue, digest, canonical,
+            "ready" if snapshot["ready"] is True else "not-ready" if snapshot["ready"] is False else None,
+            snapshot["ready_at"], snapshot["ready_actor"], now, now,
+        ))
+        _append_audit(db, task_id, "issue-gateway", "issue-snapshot-recorded", "issue", event_id, {
+            "repo": repo, "issue": issue, "snapshot_digest": digest,
+        })
 
     def spawn(self, payload, retry_of=None, retry_key=None, inherited_role=None):
         gateway, handler = self.gateway, self.handler
@@ -250,7 +693,8 @@ class TaskAPI:
             gateway._github_app().authorize_user(repo, user_token)
         token = gateway._github_app().mint(repo)["token"]
         gateway._reject_credentials(payload, token)
-        role = inherited_role if retry_of else gateway._validate_repository(repo, issue, token)
+        validated_role = gateway._validate_repository(repo, issue, token)
+        role = inherited_role if retry_of else validated_role
         task_id = gateway._validate_assigned_task_id(gateway.uuid.uuid4().hex)
         assigned = gateway.copy.deepcopy(payload)
         assigned.pop("role", None)
@@ -301,6 +745,7 @@ class TaskAPI:
                 (task_id, repo, issue, "queued", json.dumps(assigned, sort_keys=True), role,
                  retry_of, retry_key, config["config_version"], config["config_hash"],
                  parent["retry_feedback"] if parent else None, now, now))
+            self._record_spawn_issue(db, task_id, repo, issue, assigned, token)
             db.commit()
             gateway.ACCEPTED_TASKS.labels(kind="retry" if retry_of else "initial").inc()
             handler._json(202, {"task_id": task_id, "repo": repo, "status": "queued"})
@@ -311,7 +756,7 @@ class TaskAPI:
             db.close()
 
     def retry(self, payload):
-        gateway, handler = self.gateway, self.handler
+        _gateway, handler = self.gateway, self.handler
         if set(payload) != {"retry_key"} or not isinstance(payload["retry_key"], str) or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", payload["retry_key"]):
             raise ValueError("invalid-retry-request")
@@ -616,6 +1061,7 @@ class TaskAPI:
 
     def supervisor_result(self, payload):
         self._broker_claims()
+        self.gateway._reject_credentials(payload)
         task_id = self.gateway.urlsplit(self.handler.path).path.rsplit("/", 1)[-1]
         owner, attempt = payload.pop("claim_owner", None), payload.pop("attempt", None)
         if payload.get("task_id") != task_id or payload.get("status") not in ("completed", "failed"):

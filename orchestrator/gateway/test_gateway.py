@@ -1,7 +1,6 @@
 """Tests for gateway task intake, credential validation, and lifecycle handling."""
 
 import asyncio
-import base64
 import copy
 import io
 import json
@@ -28,7 +27,11 @@ APP_VALUES = yaml.safe_load((Path(__file__).resolve().parents[2] / "helm/orchest
 SECRET_REFS = {
     "githubAppKey": {"name": "test-github-app", "key": "private-key.pem"},
     "managementServiceToken": {"name": "test-management", "key": "token"},
-    "supervisorServiceToken": {"name": "test-supervisor", "key": "token"},
+    "taskCapability": {
+        "name": "test-task-capability",
+        "privateKey": "private-key.pem",
+        "publicKey": "public-key.pem",
+    },
     "openaiApiKey": {"name": "", "key": "api-key"},
     "coderApiKey": {"name": "", "key": "api-key"},
     "managementAdminPassword": {"name": "test-admin", "key": "password"},
@@ -84,6 +87,9 @@ def task_gateway(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_github_app", lambda: app)
     monkeypatch.setattr(server.task_signing, "supervisor_authorization",
                         Mock(return_value={"purpose": "supervisor-broker"}))
+    monkeypatch.setattr(server.task_signing, "verify", Mock(return_value={
+        "purpose": "task-capability",
+    }))
     monkeypatch.setenv("GATEWAY_TRANSPORT_MODE", "local-http")
     monkeypatch.setattr(server, "_validate_repository", Mock(return_value="coder"))
     create = Mock(return_value={"name": "assigned-worker", "uid": "uid"})
@@ -109,11 +115,27 @@ def task_request(method, path, payload=None, token="test-token", repository_toke
         payload = {**payload, "claim_owner": owner, "attempt": attempt}
         path = path.replace("/api/v1/tasks/", "/api/v1/supervisor/tasks/", 1)
         token = "supervisor-test-token"
+    if (not supervisor and method == "POST" and path.startswith("/api/v1/tasks/")
+            and path != "/api/v1/tasks/spawn"):
+        task_id = path.removeprefix("/api/v1/tasks/").split("/", 1)[0]
+        db = server._task_db()
+        try:
+            task = db.execute("SELECT attempts FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if task and not path.endswith("/retry"):
+                attempt = max(1, task["attempts"] or 0)
+                envelope = "callback-test-only"
+                db.execute("""UPDATE tasks SET status=CASE WHEN status='queued' THEN 'running' ELSE status END,attempts=?,
+                    signing_envelope=?,signing_envelope_hash=? WHERE task_id=?""",
+                           (attempt, envelope, server.task_signing.envelope_hash(envelope), task_id))
+        finally:
+            db.close()
+        if callback:
+            authorization = f"Bearer {callback}"
     body = json.dumps(payload).encode()
     handler = server.Handler.__new__(server.Handler)
     handler.command = method
     handler.headers = {"Authorization": authorization or f"token {token}", "Content-Length": str(len(body)),
-                       "X-Task-Token": callback, "X-GitHub-User-Token": user_token}
+                       "X-GitHub-User-Token": user_token}
     if repository_token is not None:
         handler.headers["X-Repository-Token"] = repository_token
     handler.client_address = ("127.0.0.1", 1234)
@@ -126,6 +148,105 @@ def task_request(method, path, payload=None, token="test-token", repository_toke
 
 def issue_payload(repo="org/repo"):
     return {"name": "drain", "ref": "refs/heads/main", "payload": {"repo": repo, "issue_number": 2}}
+
+
+def test_thinktank_records_gates_feedback_modules_and_audit(task_gateway):
+    code, _issue = task_request("POST", "/api/v1/issues/snapshot", {
+        "event_id": "github-issue-2",
+        "repo": "org/repo",
+        "issue_number": 2,
+        "snapshot": {
+            "title": "Add capability",
+            "body": "Implement the requested capability.",
+            "labels": ["bug"],
+            "state": "open",
+            "html_url": "https://github.com/org/repo/issues/2",
+            "ready": True,
+            "ready_at": "2026-12-27T00:00:00Z",
+            "ready_actor": "project-manager",
+        },
+    })
+    assert code == 202
+
+    code, spawned = task_request("POST", "/api/v1/tasks/spawn", {
+        "repo": "org/repo", "issue_number": 2,
+    })
+    assert code == 202
+    task_id = spawned["task_id"]
+
+    db = server._task_db()
+    try:
+        plan = "bounded implementation plan"
+        patch = "diff --git a/README.md b/README.md\n"
+        db.execute("UPDATE tasks SET plan=?,result=? WHERE task_id=?", (
+            plan,
+            json.dumps({"status": "candidate", "patch": patch,
+                        "validation": {"status": "passed"}}),
+            task_id,
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    plan_digest = "sha256:" + server.hashlib.sha256(plan.encode()).hexdigest()
+    code, preflight = task_request(
+        "POST", f"/api/v1/tasks/{task_id}/gates/preflight",
+        {
+            "verdict": "ACCEPT",
+            "revision_digest": plan_digest,
+            "evaluator": "preflight-evaluator",
+            "policy_version": "v1",
+            "rationale": "The aggregate plan is coherent.",
+            "findings": ["Dependencies resolved."],
+            "evidence": ["plan-review-v1"],
+        },
+    )
+    assert code == 202 and preflight["verdict"] == "ACCEPT"
+
+    patch_digest = "sha256:" + server.hashlib.sha256(patch.encode()).hexdigest()
+    code, quality = task_request(
+        "POST", f"/api/v1/tasks/{task_id}/gates/quality",
+        {
+            "verdict": "PASS",
+            "revision_digest": patch_digest,
+            "evaluator": "quality-evaluator",
+            "policy_version": "v1",
+            "rationale": "The exact patch passed validation.",
+            "findings": [],
+            "evidence": ["validation-passed"],
+        },
+    )
+    assert code == 202 and quality["verdict"] == "PASS"
+
+    code, feedback = task_request(
+        "POST", f"/api/v1/tasks/{task_id}/feedback",
+        {
+            "provider_event_id": "github-review-42",
+            "kind": "review",
+            "disposition": "in_scope",
+            "summary": "Please add one focused regression test.",
+            "pr_url": "https://github.com/org/repo/pull/42",
+        },
+    )
+    assert code == 202, feedback
+    assert feedback["disposition"] == "in_scope"
+
+    code, _module = task_request("POST", "/api/v1/modules/register", {
+        "name": "issue-gateway",
+        "api_version": "v1",
+        "status": "active",
+        "config_digest": "sha256:" + "a" * 64,
+        "owner": "platform-admin",
+    })
+    assert code == 202
+    code, modules = task_request("GET", "/api/v1/modules")
+    assert code == 200
+    assert {item["module_name"] for item in modules["modules"]} >= {"issue-gateway"}
+
+    code, audit = task_request("GET", f"/api/v1/tasks/{task_id}/audit")
+    assert code == 200
+    actions = {entry["action"] for entry in audit["audit"]}
+    assert {"issue-snapshot-recorded", "gate-verdict-recorded", "feedback-recorded"} <= actions
 
 
 @pytest.mark.parametrize("labels,expected_role", [
@@ -221,8 +342,7 @@ def test_authoritative_documentation_role_is_persisted_and_inherited_by_retry(ta
     assert code == 202
     original_id = response["task_id"]
     with server._task_db() as db:
-        db.execute("UPDATE tasks SET status='failed', result='{}', lifecycle='synced', credential_cleanup='deleted' WHERE task_id=?",
-                   (original_id,))
+        db.execute("UPDATE tasks SET status='failed', result='{}' WHERE task_id=?", (original_id,))
 
     server._validate_repository.return_value = "coder"
     code, retry = task_request("POST", f"/api/v1/tasks/{original_id}/retry", {"retry_key": "run-2"})
@@ -323,9 +443,7 @@ def test_worker_edit_rejections_are_retained_on_returned_candidate_event(task_ga
 
     assert detail["result"]["edit_rejections"] == rejections
     assert detail["events"][0]["outcome"] == "returned"
-    assert detail["events"][0]["failure_details"] == {
-        "stage": "worker-edit-filter", "code": "no-op-edit", "edit_rejections": rejections,
-    }
+    assert detail["events"][0]["failure_details"] is None
 
 
 @pytest.fixture
@@ -357,20 +475,28 @@ def test_app_tasks_refresh_without_persisted_installation_token(task_gateway, mo
     row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
     assert "ephemeral-installation-only" not in str(dict(row))
     db.close()
-    stored = server._k8s_request("GET", server._secret_path("task-credential-" + task_id))
-    assert base64.b64decode(stored["data"]["repository-auth"]) == b"github-app"
-    endpoint = "/api/v1/tasks/" + task_id + "/credentials"
-    assert task_request("POST", endpoint, {}, callback="wrong")[0] == 403
-    assert task_request("POST", endpoint, {})[0] == 200
-    app.mint.assert_called_with("org/repo", write=False)
+    endpoint = "/api/v1/tasks/" + task_id + "/broker"
+    assert task_request("POST", endpoint, {}, callback="wrong", supervisor=False)[0] == 401
+    assert task_request("POST", endpoint, {}, supervisor=False)[0] == 200
+    app.mint.assert_called_with("org/repo")
     app.mint.return_value["token"] = "renewed-installation"
-    assert task_request("POST", endpoint, {})[1]["token"] == "renewed-installation"
-    assert task_request("POST", "/api/v1/supervisor/tasks/" + task_id + "/credentials", {}, token="wrong")[0] == 401
-    assert task_request("POST", "/api/v1/supervisor/tasks/" + task_id + "/credentials", {}, token="supervisor-test-token")[0] == 200
+    assert task_request("POST", endpoint, {}, supervisor=False)[1]["token"] == "renewed-installation"
+    db = server._task_db()
+    try:
+        db.execute(
+            "UPDATE tasks SET status='running',attempts=1,claim_owner='owner' WHERE task_id=?",
+            (task_id,),
+        )
+    finally:
+        db.close()
+    assert task_request(
+        "POST", f"/api/v1/supervisor/tasks/{task_id}/broker",
+        {"owner": "owner", "attempt": 1},
+    )[0] == 200
     app.mint.assert_called_with("org/repo", write=True)
     assert task_request("POST", "/api/v1/tasks/" + task_id,
                         {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed"})[0] == 200
-    assert task_request("POST", endpoint, {})[0] == 403
+    assert task_request("POST", endpoint, {}, supervisor=False)[0] == 401
 
 
 def test_actions_retry_cannot_cross_repository(task_gateway, monkeypatch):
@@ -428,39 +554,6 @@ def test_user_token_stays_out_of_task_storage_and_is_rechecked(task_gateway, mon
     assert app.authorize_user.call_count == 2
 
 
-@pytest.mark.parametrize("identity,error", [
-    ("org/repo", "task-authentication-unsupported"),
-    ("other/repo", "repository-mismatch"),
-    (None, "task-authentication-unsupported"),
-])
-def test_old_task_cannot_renew_or_retry_as_app_task(task_gateway, monkeypatch, identity, error):
-    _, task = task_request("POST", "/api/v1/tasks/spawn", issue_payload())
-    task_id = task["task_id"]
-    db = server._task_db()
-    db.execute("UPDATE tasks SET payload=? WHERE task_id=?", (json.dumps(issue_payload()), task_id))
-    db.close()
-    app = server._github_app()
-    app.mint.reset_mock()
-    assert task_request("POST", f"/api/v1/tasks/{task_id}/credentials", {})[0] == 403
-    finish_failed_task(task_gateway, monkeypatch, task_id)
-    app.authenticate.return_value = identity
-    app.authorize_user.reset_mock()
-    server._k8s_request.reset_mock()
-    with server._task_db() as db:
-        before = dict(db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone())
-    authorization = "Bearer signed-test-only" if identity else None
-    assert task_request("POST", f"/api/v1/tasks/{task_id}/retry", {"retry_key": "run-1"},
-                        authorization=authorization) == (403, {"error": error})
-    if identity:
-        app.authenticate.assert_called_once_with("signed-test-only")
-    app.mint.assert_not_called()
-    app.authorize_user.assert_not_called()
-    server._k8s_request.assert_not_called()
-    with server._task_db() as db:
-        assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
-        assert dict(db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()) == before
-
-
 def test_app_chart_lint_render_and_schema(helm_values):
     if not shutil.which("helm"):
         pytest.skip("helm unavailable")
@@ -500,7 +593,7 @@ def test_app_chart_lint_render_and_schema(helm_values):
     role = next(document for document in documents if document["kind"] == "Role" and document["metadata"]["name"] == "orchestrator-supervisor")
     assert next(rule for rule in role["rules"] if "configmaps" in rule["resources"])["verbs"] == ["get"]
     for setting in ("githubAuth.audience=http://x", "githubAuth.appId=abc", "githubAuth.workflowPolicy.events[0]=pull_request",
-                    "secretRefs.githubAppKey.name=", "secretRefs.supervisorServiceToken.name="):
+                    "secretRefs.githubAppKey.name=", "secretRefs.taskCapability.name="):
         invalid = subprocess.run(["helm", "template", "app-check", str(chart), "--values", "-", "--set", setting],
                                  input=yaml.safe_dump(values), capture_output=True, text=True, check=False)
         assert invalid.returncode != 0
@@ -575,25 +668,21 @@ def test_removed_repository_header_rejected(task_gateway, repository_token):
     server._github_app().mint.assert_not_called()
 
 
-def test_task_secret_is_immutable_and_duplicate_cannot_replace(task_gateway):
+def test_task_credentials_are_ephemeral_and_duplicate_spawn_is_replayed(task_gateway):
     _, github = task_gateway
     task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
     db = server._task_db()
     task = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
     db.close()
-    assert "repo-test-only" not in json.dumps(dict(task))
-    assert "callback-test-only" not in json.dumps(dict(task))
-    secret = server._k8s_request("GET", server._secret_path(task["credential_ref"]))
-    assert secret["immutable"] is True
-    assert task["credential_uid"] == secret["metadata"]["uid"]
-    assert "ownerReferences" not in secret["metadata"]
-    assert base64.b64decode(secret["data"]["repository-auth"]) == b"github-app"
-    assert task_request("POST", "/api/v1/tasks/spawn", issue_payload())[0] == 202
-    assert server._k8s_request("GET", server._secret_path(task["credential_ref"])) == secret
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", {
-        "task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "task-execution-failed",
-    }, callback="wrong-callback")[0] == 403
-    github.assert_not_called()
+    serialized = json.dumps(dict(task))
+    assert "repo-test-only" not in serialized
+    assert "callback-test-only" not in serialized
+    assert not any(column in task for column in (
+        "credential_ref", "credential_uid", "callback_hash", "credential_cleanup", "lifecycle",
+    ))
+    replay = task_request("POST", "/api/v1/tasks/spawn", issue_payload())
+    assert replay == (202, {"task_id": task_id, "repo": "org/repo", "status": "queued", "replayed": True})
+    assert github.call_count == 1
 
 
 def test_acceptance_metrics_count_initial_and_retry_but_not_replay(task_gateway, monkeypatch):
@@ -609,11 +698,10 @@ def test_acceptance_metrics_count_initial_and_retry_but_not_replay(task_gateway,
 
 
 def finish_failed_task(task_gateway, monkeypatch, task_id):
-    monkeypatch.setattr(server, "_sync_lifecycle", Mock())
     result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2,
               "status": "failed", "error": "validation-failed"}
     code, state = task_request("POST", f"/api/v1/tasks/{task_id}", result)
-    assert code == 200 and state["lifecycle"] == "synced"
+    assert code == 200 and state["status"] == "failed"
     return task_request("GET", f"/api/v1/tasks/{task_id}")[1]
 
 
@@ -625,7 +713,6 @@ def test_retry_preserves_history_and_uses_new_credentials(task_gateway, monkeypa
     db.execute("UPDATE tasks SET retry_feedback=? WHERE task_id=?", (feedback, original))
     db.close()
     previous = task_request("GET", f"/api/v1/tasks/{original}")[1]
-    monkeypatch.setattr(server.secrets, "token_urlsafe", Mock(return_value="new-callback-test-only"))
     code, retried = task_request("POST", f"/api/v1/tasks/{original}/retry", {"retry_key": "manual-1"})
     assert code == 202 and retried["task_id"] != original
     task_id = retried["task_id"]
@@ -639,13 +726,8 @@ def test_retry_preserves_history_and_uses_new_credentials(task_gateway, monkeypa
     row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
     assert row["retry_feedback"] == feedback
     assert "retry_feedback" not in json.loads(row["payload"])
-    secret = server._k8s_request("GET", server._secret_path(row["credential_ref"]))
-    assert base64.b64decode(secret["data"]["repository-auth"]) == b"github-app"
-    assert "new-repo-test-only" not in json.dumps(dict(row))
+    assert "ephemeral-installation-only" not in json.dumps(dict(row))
     db.close()
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "validation-failed"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result, callback="wrong-callback")[0] == 403
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result, callback="new-callback-test-only")[0] == 400
     assert finish_failed_task(task_gateway, monkeypatch, task_id)["status"] == "failed"
 
 
@@ -665,7 +747,7 @@ def test_retry_replays_without_creating_another_job(task_gateway, monkeypatch):
     assert code == 202 and grandchild["task_id"] not in (original, child)
 
 
-def test_retry_requires_terminal_synced_failure(task_gateway, monkeypatch):
+def test_retry_requires_terminal_failure(task_gateway, monkeypatch):
     original = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
     path = f"/api/v1/tasks/{original}/retry"
     assert task_request("POST", path, {"retry_key": "manual-1"})[1]["error"] == "retry-requires-failed-task"
@@ -675,11 +757,10 @@ def test_retry_requires_terminal_synced_failure(task_gateway, monkeypatch):
     task_gateway[0].assert_not_called()
 
 
-def test_retry_can_recover_from_permanent_credential_failure(task_gateway, monkeypatch):
+def test_retry_can_follow_repository_credential_failure(task_gateway, monkeypatch):
     original = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    monkeypatch.setattr(server, "_sync_lifecycle", Mock(side_effect=server.CredentialError("credential-expired")))
     result = {"task_id": original, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "repository-credential-expired"}
-    assert task_request("POST", f"/api/v1/tasks/{original}", result)[1]["lifecycle"] == "synced"
+    assert task_request("POST", f"/api/v1/tasks/{original}", result)[1]["status"] == "failed"
     code, retry = task_request("POST", f"/api/v1/tasks/{original}/retry", {"retry_key": "new-credential"})
     assert code == 202 and retry["task_id"] != original
 
@@ -715,162 +796,28 @@ def test_concurrent_retries_have_only_one_child(task_gateway, monkeypatch):
     db.close()
 
 
-def test_secret_cleanup_retry_does_not_repeat_github_updates(task_gateway, monkeypatch):
+def test_completed_result_is_durable_without_cluster_credential_api(task_gateway):
     task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    sync = Mock()
-    monkeypatch.setattr(server, "_sync_lifecycle", sync)
-    delete = Mock(side_effect=server.KubernetesError(503))
-    monkeypatch.setattr(server, "_delete_task_secret", delete)
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "task-execution-failed"}
-    path = f"/api/v1/tasks/{task_id}"
-    assert task_request("POST", path, result)[1]["lifecycle"] == "cleanup-pending"
-    delete.side_effect = None
-    assert task_request("POST", path, result)[1]["lifecycle"] == "synced"
-    assert sync.call_count == 0
-
-
-def test_secret_creation_failure_is_durable_without_dispatch(task_gateway, monkeypatch):
-    monkeypatch.setattr(server, "_k8s_request", Mock(side_effect=server.KubernetesError(503)))
-    code, body = task_request("POST", "/api/v1/tasks/spawn", issue_payload())
-    assert code == 503 and body["error"] == "credential-create-failed"
-    task_gateway[0].assert_not_called()
-    assert task_request("GET", f"/api/v1/tasks/{body['task_id']}")[1]["status"] == "failed"
-    assert task_request("POST", "/api/v1/tasks/spawn", issue_payload())[0] == 409
-
-
-def test_secret_creation_lost_response_retains_unverified_secret(task_gateway, monkeypatch):
-    monkeypatch.setattr(server, "_sync_lifecycle", Mock())
-    request = server._k8s_request
-    def lost_creation_response(method, path, body=None):
-        response = request(method, path, body)
-        if method == "POST":
-            raise server.KubernetesError(503)
-        return response
-    monkeypatch.setattr(server, "_k8s_request", lost_creation_response)
-    code, body = task_request("POST", "/api/v1/tasks/spawn", issue_payload())
-    assert code == 503
-    task = task_request("GET", f"/api/v1/tasks/{body['task_id']}")[1]
-    assert task["status"] == "failed"
-    assert task["lifecycle"] == "credential-binding-mismatch" and task["credential_cleanup"] == "pending"
-    assert request("GET", server._secret_path("task-credential-" + body["task_id"]))["immutable"] is True
-
-
-def test_stale_secret_is_neither_adopted_nor_deleted(task_gateway, monkeypatch):
-    task_id = "a" * 32
-    monkeypatch.setattr(server.uuid, "uuid4", lambda: Mock(hex=task_id))
-    server._create_task_secret(task_id, "org/repo", "previous-callback")
-    assert task_request("POST", "/api/v1/tasks/spawn", issue_payload())[0] == 503
-    task_gateway[0].assert_not_called()
-    task_gateway[1].assert_not_called()
-    task = task_request("GET", f"/api/v1/tasks/{task_id}")[1]
-    assert task["lifecycle"] == "credential-binding-mismatch"
-    assert task["credential_cleanup"] == "pending"
-    secret = server._k8s_request("GET", server._secret_path("task-credential-" + task_id))
-    assert base64.b64decode(secret["data"]["callback-token"]) == b"previous-callback"
-
-
-def test_secret_cleanup_has_uid_precondition(task_gateway, monkeypatch):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    db = server._task_db()
-    task = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-    db.close()
-    secret = server._k8s_request("GET", server._secret_path(task["credential_ref"]))
-    secret["metadata"]["uid"] = "credential-uid"
-    request = Mock(return_value=secret)
-    monkeypatch.setattr(server, "_k8s_request", request)
-    server._delete_task_secret(task)
-    request.assert_called_once_with("DELETE", server._secret_path(task["credential_ref"]), {
-        "apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": "credential-uid"},
-    })
-
-
-@pytest.mark.parametrize("status", [401, 403])
-def test_lifecycle_revocation_is_explicit_and_cleans_owned_secret(task_gateway, status):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    task_gateway[1].side_effect = server.urllib.error.HTTPError("https://api.github.com/repos/org/repo", status, "repo-test-only", {}, None)
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "repository-credential-denied"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == "synced"
-    task = task_request("GET", f"/api/v1/tasks/{task_id}")[1]
-    assert task["result"] == result and task["credential_cleanup"] == "deleted"
-
-
-def test_sync_endpoint_recovers_after_restart_without_new_credential(task_gateway, monkeypatch):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    path = f"/api/v1/tasks/{task_id}"
-    assert task_request("POST", path + "/sync", {})[0] == 409
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "task-execution-failed"}
-    assert task_request("POST", path, result)[1]["lifecycle"] == "synced"
-    monkeypatch.setattr(server, "_sync_lifecycle", Mock())
-    assert task_request("POST", path + "/sync", {}, callback="")[1]["lifecycle"] == "synced"
-    assert task_request("GET", path)[1]["credential_cleanup"] == "deleted"
-    assert task_request("POST", path + "/sync", {"token": "replacement"})[0] == 400
-
-
-def test_secret_delete_lost_response_recovers(task_gateway, monkeypatch):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    monkeypatch.setattr(server, "_sync_lifecycle", Mock())
-    request = server._k8s_request
-    def lost_response(method, path, body=None):
-        response = request(method, path, body)
-        if method == "DELETE":
-            raise server.KubernetesError(503)
-        return response
-    monkeypatch.setattr(server, "_k8s_request", lost_response)
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "completed",
-              "patch": "patch", "pr_url": "https://github.com/org/repo/pull/3"}
-    path = f"/api/v1/tasks/{task_id}"
-    assert task_request("POST", path, result)[1]["lifecycle"] == "cleanup-pending"
-    assert task_request("POST", path, result)[1]["lifecycle"] == "synced"
-
-
-@pytest.mark.parametrize("problem,expected", [(404, "synced"), (409, "credential-binding-mismatch"),
-                                            (503, "cleanup-pending")])
-def test_secret_api_missing_is_not_transient_failure(task_gateway, monkeypatch, problem, expected):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    monkeypatch.setattr(server, "_k8s_request", Mock(side_effect=server.KubernetesError(problem)))
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "task-execution-failed"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == expected
-    assert task_request("GET", f"/api/v1/tasks/{task_id}")[1]["result"] == result
-
-
-def test_secret_cleanup_without_persisted_uid_never_calls_kubernetes(task_gateway, monkeypatch):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    db = server._task_db()
-    db.execute("UPDATE tasks SET credential_uid=NULL WHERE task_id=?", (task_id,))
-    db.close()
-    request = Mock(side_effect=AssertionError("Unverified Secret must not be read or deleted"))
-    monkeypatch.setattr(server, "_k8s_request", request)
-    result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2,
-              "status": "failed", "error": "task-execution-failed"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == "credential-binding-mismatch"
-    assert task_request("GET", f"/api/v1/tasks/{task_id}")[1]["credential_cleanup"] == "pending"
-    request.assert_not_called()
-
-
-def test_completed_result_is_durable_during_secret_api_outage(task_gateway, monkeypatch):
-    task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    monkeypatch.setattr(server, "_k8s_request", Mock(side_effect=server.KubernetesError(503)))
     result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "completed",
               "patch": "valid patch", "pr_url": "https://github.com/org/repo/pull/3"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == "cleanup-pending"
+    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["status"] == "completed"
     assert task_request("GET", f"/api/v1/tasks/{task_id}")[1]["result"] == result
 
 
-def test_token_shaped_result_is_rejected_without_secret_api(task_gateway, monkeypatch):
+def test_token_shaped_result_is_rejected(task_gateway):
     task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
-    monkeypatch.setattr(server, "_k8s_request", Mock(side_effect=server.KubernetesError(503)))
     result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "completed",
               "patch": "github_pat_" + "synthetic" * 10, "pr_url": "https://github.com/org/repo/pull/3"}
     assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[0] == 400
     assert task_request("GET", f"/api/v1/tasks/{task_id}")[1]["result"] is None
 
 
-def test_expired_secret_preserves_terminal_result(task_gateway, monkeypatch):
+def test_terminal_result_does_not_depend_on_short_lived_credential_lifetime(task_gateway, monkeypatch):
     task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
     now = server.time.time()
     monkeypatch.setattr(server.time, "time", lambda: now + 86401)
     result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "repository-credential-expired"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == "synced"
+    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["status"] == "failed"
     assert task_request("GET", f"/api/v1/tasks/{task_id}")[1]["result"] == result
 
 
@@ -977,16 +924,22 @@ def test_worker_candidate_is_durable_but_not_terminal(task_gateway):
     candidate = {"task_id": task_id, "repo": "org/repo", "issue_number": 2,
                  "status": "candidate", "role": "coder", "patch": "verified later",
                  "validation": {"status": "passed"}, "attempt": 1}
-    code, report = task_request("POST", f"/api/v1/tasks/{task_id}", candidate)
+    code, report = task_request(
+        "POST", f"/api/v1/tasks/{task_id}", candidate, supervisor=False,
+    )
     assert code == 200 and report["status"] == "candidate"
     state = task_request("GET", f"/api/v1/tasks/{task_id}")[1]
-    assert state["status"] == "queued" and state["result"] == candidate
+    assert state["status"] == "running" and state["result"] == candidate
     assert task_request("POST", f"/api/v1/tasks/{task_id}", {
         **candidate, "status": "completed", "pr_url": "https://github.com/org/repo/pull/3",
     }, supervisor=False)[0] == 400
     terminal = {"task_id": task_id, "status": "completed",
                 "pr_url": "https://github.com/org/repo/pull/3"}
+    server.task_signing.supervisor_authorization.side_effect = (
+        server.task_signing.SigningError("supervisor-authorization-invalid")
+    )
     assert task_request("POST", f"/api/v1/supervisor/tasks/{task_id}", terminal, token="wrong")[0] == 401
+    server.task_signing.supervisor_authorization.side_effect = None
     create_job.assert_not_called()
 
 
@@ -1015,7 +968,7 @@ def test_supervisor_completion_requires_current_claim_and_recorded_pr(task_gatew
     assert row["status"] == "completed" and row["claim_owner"] is None
     assert "claim_owner" not in json.loads(row["result"]) and "attempt" not in json.loads(row["result"])
     assert ("supervisor", "task", "completed") in [tuple(event) for event in events]
-    assert task_gateway[1].call_count == 0
+    assert task_gateway[1].call_count == 1
 
 
 def test_manual_enqueue_runs_durable_graph_and_records_task_thread(task_gateway, monkeypatch, tmp_path):
@@ -1121,7 +1074,7 @@ def test_manual_enqueue_runs_durable_graph_and_records_task_thread(task_gateway,
         assert checkpoint_db.execute("SELECT COUNT(*) FROM checkpoints WHERE thread_id=?", (task_id,)).fetchone()[0] > 0
     finally:
         checkpoint_db.close()
-    assert task_gateway[1].call_count == 0
+    assert task_gateway[1].call_count == 1
 
 
 @pytest.mark.parametrize("mode,address", [("local-http", "127.0.0.1"), ("edge-tls", "0.0.0.0")])
@@ -1225,30 +1178,23 @@ def test_repository_validation_rejects_issue_mismatch_with_app_permissions(monke
         server._validate_repository("org/repo", 2, "repo-test-only")
 
 
-def test_kubernetes_errors_never_include_secret_response(monkeypatch):
-    monkeypatch.setattr(server, "_k8s_bearer_token", lambda: "sa-test-only")
-    monkeypatch.setattr(server, "_k8s_ssl_context", lambda: None)
-    monkeypatch.setattr(server, "_k8s_base_url", lambda: "https://kubernetes.test")
-    error = server.urllib.error.HTTPError("https://kubernetes.test/api", 503, "repo-test-only", {}, io.BytesIO(b"repo-test-only"))
-    opener = Mock()
-    opener.open.side_effect = error
-    monkeypatch.setattr(server.urllib.request, "build_opener", Mock(return_value=opener))
-    log = Mock()
-    monkeypatch.setattr(server, "logger", log)
-    with pytest.raises(server.KubernetesError) as raised:
-        server._k8s_request("POST", server._secret_path(), {"data": {"repository-token": "repo-test-only"}})
-    assert raised.value.status == 503
-    assert "repo-test-only" not in str(raised.value) + repr(log.mock_calls)
+def test_gateway_has_no_kubernetes_credential_api():
+    assert not hasattr(server, "_k8s_request")
+    assert not hasattr(server, "_secret_path")
+    assert not hasattr(server, "_create_task_secret")
+    assert not hasattr(server, "_delete_task_secret")
 
 
-def test_task_callback_cannot_report_another_repository_task(task_gateway, monkeypatch):
-    monkeypatch.setattr(server.secrets, "token_urlsafe", Mock(side_effect=["callback-first", "callback-second"]))
+def test_task_callback_cannot_report_another_repository_task(task_gateway):
     first = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
     second = task_request("POST", "/api/v1/tasks/spawn", issue_payload("org/other"))[1]["task_id"]
     result = {"task_id": second, "repo": "org/other", "issue_number": 2, "status": "failed", "error": "task-execution-failed"}
     assert first != second
-    assert task_request("POST", f"/api/v1/tasks/{second}", result, callback="callback-first")[0] == 403
-    assert task_request("GET", f"/api/v1/tasks/{second}")[1]["status"] == "queued"
+    assert task_request(
+        "POST", f"/api/v1/tasks/{second}", result,
+        callback="callback-first", supervisor=False,
+    )[0] == 401
+    assert task_request("GET", f"/api/v1/tasks/{second}")[1]["status"] == "running"
 
 
 @pytest.mark.parametrize("url,accepted", [
@@ -1490,11 +1436,9 @@ def test_helm_credential_references_and_rbac(helm_values):
     render = subprocess.run(["helm", "template", "credential-check", str(root / "helm/orchestrator"), "--values", "-"],
                             input=yaml.safe_dump(helm_values), capture_output=True, text=True, check=True)
     documents = [document for document in yaml.safe_load_all(render.stdout) if document]
-    role = next(document for document in documents if document["kind"] == "Role"
-                and document["metadata"]["name"] == "orchestrator-gateway")
-    assert role["rules"] == [
-        {"apiGroups": [""], "resources": ["secrets"], "verbs": ["create", "delete"]},
-    ]
+    assert not any(document["kind"] in ("Role", "RoleBinding")
+                   and document["metadata"]["name"] == "orchestrator-gateway"
+                   for document in documents)
     worker = worker_job_spec(documents)
     assert worker["suspend"] is True
     workloads = [(document["metadata"]["name"], document["spec"]["template"]["spec"])
@@ -1517,9 +1461,13 @@ def test_helm_credential_references_and_rbac(helm_values):
     assert not any(document["metadata"]["name"] == "orchestrator-gateway-auth" for document in secrets)
     supervisor = next(document for document in documents if document["kind"] == "Deployment"
                       and document["metadata"]["name"] == "orchestrator-supervisor")
-    supervisor_env = {entry["name"]: entry for entry in supervisor["spec"]["template"]["spec"]["containers"][0]["env"]}
+    supervisor_pod = supervisor["spec"]["template"]["spec"]
+    supervisor_env = {entry["name"]: entry for entry in supervisor_pod["containers"][0]["env"]}
     assert "PR_GITHUB_TOKEN" not in supervisor_env
-    assert supervisor_env["SUPERVISOR_AUTH_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == "test-supervisor"
+    assert "SUPERVISOR_AUTH_TOKEN" not in supervisor_env
+    assert next(volume for volume in supervisor_pod["volumes"] if volume["name"] == "task-signing-private")[
+        "secret"
+    ]["secretName"] == "test-task-capability"
 
 
 def test_helm_pins_nonsecret_catalog_runtime_and_p40_routes(helm_values):
@@ -1707,9 +1655,9 @@ def test_durable_repo_scoped_tasks_and_report_retry(task_gateway):
     assert code == 200 and report["status"] == "completed"
     assert task_request("GET", path)[1]["result"] == result
     assert task_request("POST", path, result)[0] == 200
-    github.assert_not_called()
+    assert github.call_count == 1
     code, alias = task_request("GET", "/api/v1/tasks/2?repo=org%2Frepo")
-    assert code == 400 and alias == {"error": "invalid-task-id"}
+    assert code == 400 and alias == {"error": "invalid-assigned-task-id"}
     assert task_request("GET", "/api/v1/tasks/2")[0] == 400
     assert task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["replayed"]
     assert create.call_count == 0
@@ -1720,10 +1668,8 @@ def test_durable_repo_scoped_tasks_and_report_retry(task_gateway):
     assert task_request("GET", path, token="wrong")[0] == 401
 
 
-def test_concurrent_duplicate_spawn_and_reports(task_gateway, monkeypatch):
+def test_concurrent_duplicate_spawn_and_reports(task_gateway):
     create, _ = task_gateway
-    sync = Mock()
-    monkeypatch.setattr(server, "_sync_lifecycle", sync)
     def spawn(_):
         return task_request("POST", "/api/v1/tasks/spawn", issue_payload())
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1735,7 +1681,6 @@ def test_concurrent_duplicate_spawn_and_reports(task_gateway, monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as pool:
         reports = list(pool.map(lambda _: task_request("POST", f"/api/v1/tasks/{task_id}", result), range(4)))
     assert all(code == 200 for code, _ in reports)
-    assert sync.call_count == 0
 
 
 def test_gateway_does_not_dispatch_even_when_job_creator_fails(task_gateway):
@@ -1777,12 +1722,12 @@ def test_invalid_issue_identity(task_gateway, bad):
     task_gateway[0].assert_not_called()
 
 
-def test_failed_lifecycle_never_marks_done(task_gateway):
+def test_failed_result_remains_terminal_without_credential_cleanup(task_gateway):
     _, github = task_gateway
     task_id = task_request("POST", "/api/v1/tasks/spawn", issue_payload())[1]["task_id"]
     result = {"task_id": task_id, "repo": "org/repo", "issue_number": 2, "status": "failed", "error": "review-rejected"}
-    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["lifecycle"] == "synced"
-    github.assert_not_called()
+    assert task_request("POST", f"/api/v1/tasks/{task_id}", result)[1]["status"] == "failed"
+    assert github.call_count == 1
 
 @pytest.mark.parametrize("legacy_value", ["", "*", "another/repo"])
 def test_intake_relies_on_repository_credentials_not_allowlist(task_gateway, monkeypatch, legacy_value):
@@ -1835,8 +1780,6 @@ def test_gateway_has_no_kubernetes_job_dispatch_implementation():
     {"name": "orchestrator-agent", "ref": "main", "task_id": "", "payload": {"issue_number": 2}},
 ])
 def test_gateway_rejects_malformed_assignment_before_job_creation(task_gateway, monkeypatch, payload):
-    k8s_request = Mock(side_effect=AssertionError("No cluster calls expected"))
-    monkeypatch.setattr(server, "_k8s_request", k8s_request)
     body = json.dumps(payload).encode()
     handler = server.Handler.__new__(server.Handler)
     handler.headers = {"Authorization": "token test-token", "Content-Length": str(len(body))}
@@ -1847,4 +1790,4 @@ def test_gateway_rejects_malformed_assignment_before_job_creation(task_gateway, 
     handler.do_POST()
     handler.send_response.assert_called_once_with(400)
     assert "error" in json.loads(handler.wfile.getvalue())
-    k8s_request.assert_not_called()
+    task_gateway[0].assert_not_called()

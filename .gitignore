@@ -39,3 +39,5 @@ dist/
 test-results/
 playwright-report/
 orchestrator/management/.env*
+
+*.vsix
