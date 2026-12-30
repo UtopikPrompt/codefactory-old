@@ -95,20 +95,11 @@ store was introduced.
 From the repository root, using the service test environment:
 
 ```sh
-python3 -m pytest orchestrator/management/ -q
-python3 -m pytest orchestrator/gateway/ -q
-ruff check orchestrator/
+python3 -m pytest \
+  orchestrator/gateway/test_task_opaque_ids.py \
+  orchestrator/shared/test_functional.py \
+  -q --basetemp=.pytest-tmp
 ```
 
-From `orchestrator/management/ui` with Node 24 and dependencies installed using
-`npm ci`:
-
-```sh
-npm test
-npm run lint
-npm run build
-npm run test:e2e
-```
-
-Playwright checks the interaction view at desktop and mobile widths using
-explicit test fixtures (not captured production activity).
+The retained suite exercises portal authentication and HTTP behavior, the
+Helm-rendered TLS/readiness contract, and the gateway's complete task lifecycle.

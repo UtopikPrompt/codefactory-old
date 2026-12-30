@@ -205,9 +205,10 @@ Never copy illustrative App IDs or repository policy into a real deployment.
 Missing audience and App identity must be filled with verified inputs; optional
 repository restrictions need verified IDs and bindings.
 
-Local checks: `python3 -m unittest discover -s helm -p 'test_*.py' -v` tests the
-charts and default/example/local layering. Run `helm lint helm/inference` and
-`helm lint helm/orchestrator --values helm/orchestrator/example.values.yaml
+Local checks: `python3 -m pytest orchestrator/shared/test_functional.py -q
+--basetemp=.pytest-tmp` tests the release-facing portal, TLS, and readiness
+contract. Run `helm lint helm/inference` and `helm lint helm/orchestrator
+--values helm/orchestrator/example.values.yaml
 --values helm/orchestrator/local.values.yaml` for chart validation. The deploy
 preflight checks live Secret names, data keys, and types without printing Secret
 data.

@@ -190,8 +190,10 @@ jobs still return a patch from an isolated workspace without automatically publi
 ### Local Verification
 
 ```bash
-.venv/bin/python -m pytest orchestrator/worker orchestrator/gateway
-.venv/bin/python -m ruff check orchestrator/worker orchestrator/gateway
+.venv/bin/python -m pytest \
+  orchestrator/gateway/test_task_opaque_ids.py \
+  orchestrator/shared/test_functional.py \
+  -q --basetemp=.pytest-tmp
 .git-hooks/pre-commit
 helm lint helm/orchestrator
 helm template local-check helm/orchestrator >/dev/null
