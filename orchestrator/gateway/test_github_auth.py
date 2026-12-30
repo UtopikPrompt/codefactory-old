@@ -32,7 +32,7 @@ def auth_setup(tmp_path):
     policy = {"repository": "owner/repo", "repository_id": "123", "repository_owner_id": "456",
               "installation_id": "789", "bindings": [{"event_name": "issues", "ref": "refs/heads/main",
               "workflow_ref": "owner/repo/.github/workflows/drain.yaml@refs/heads/main",
-              "sub": "repo:owner/repo:ref:refs/heads/main"}]}
+              "sub": "repo:owner@456/repo@123:ref:refs/heads/main"}]}
     settings = {"GITHUB_OIDC_AUDIENCE": "https://gateway.example/tasks", "GITHUB_APP_ID": "12",
                 "GITHUB_APP_PRIVATE_KEY_FILE": str(key_file), "GITHUB_REPOSITORY_POLICIES": json.dumps([policy])}
     calls = []
@@ -101,7 +101,6 @@ def test_claim_binding(auth_setup, field, value, error):
 
 
 @pytest.mark.parametrize("subject", [
-    "repo:owner/repo:ref:refs/heads/main",
     "repo:owner@456/repo@123:ref:refs/heads/main",
 ])
 def test_signature_algorithm_and_size(auth_setup, subject):
@@ -301,10 +300,9 @@ def test_dynamic_actions_denies_untrusted_claims(auth_setup, field, value):
 
 @pytest.mark.parametrize("mode", ["explicit", "workflow", "combined"])
 @pytest.mark.parametrize("subject", [
-    "repo:owner/repo:ref:refs/heads/main",
     "repo:owner@456/repo@123:ref:refs/heads/main",
 ])
-def test_default_subject_encodings(auth_setup, mode, subject):
+def test_default_subject_encoding(auth_setup, mode, subject):
     auth, key, claims, _ = (auth_setup if mode == "explicit"
                             else dynamic_auth(auth_setup, restricted=mode == "combined"))
     claims["sub"] = subject
@@ -327,11 +325,11 @@ def test_immutable_subject_preserves_exact_workflow_binding(auth_setup, mode, fi
 
 
 @pytest.mark.parametrize("subject", [
-    "repo:owner@456/repo@123:ref:refs/heads/main",
+    "repo:owner/repo:ref:refs/heads/main",
     "repo:owner/repo:environment:production",
-    "repo:owner/repo:ref:refs/heads/other",
+    "repo:owner@456/repo@123:ref:refs/heads/other",
 ])
-def test_explicit_policy_subject_remains_canonical(auth_setup, subject):
+def test_explicit_policy_rejects_noncanonical_subject(auth_setup, subject):
     auth, _, _, _ = auth_setup
     policy = next(iter(auth.policies.values()))
     policy["bindings"][0]["sub"] = subject
@@ -390,7 +388,6 @@ def test_immutable_subject_requires_independent_id_binding(auth_setup, mode, fie
 
 
 @pytest.mark.parametrize("subject", [
-    "repo:owner/repo:ref:refs/heads/main",
     "repo:owner@456/repo@123:ref:refs/heads/main",
 ])
 def test_dynamic_subject_requires_exact_metadata_name(auth_setup, subject):
@@ -414,12 +411,17 @@ def test_dynamic_subject_requires_exact_metadata_name(auth_setup, subject):
     ("event_name", "private-sensitive", "workflow-binding"),
     ("workflow_ref", "private-sensitive", "workflow-binding"),
     ("sub", "repo:owner/repo:environment:private-sensitive", "workflow-binding"),
-    ("repository_id", "private-sensitive", "repository-metadata"),
-    ("repository_owner_id", "private-sensitive", "repository-metadata"),
+    ("repository_id", "999", "repository-metadata"),
+    ("repository_owner_id", "999", "repository-metadata"),
 ])
 def test_dynamic_denial_logs_only_stage_and_field(auth_setup, monkeypatch, field, value, stage):
     auth, key, claims, calls = dynamic_auth(auth_setup)
     claims[field] = value
+    if field in ("repository_id", "repository_owner_id"):
+        claims["sub"] = (
+            f"repo:owner@{claims['repository_owner_id']}/"
+            f"repo@{claims['repository_id']}:ref:refs/heads/main"
+        )
     warning = Mock()
     monkeypatch.setattr(github_auth.logger, "warning", warning)
     token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test"})

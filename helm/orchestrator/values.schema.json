@@ -203,7 +203,7 @@
                                         },
                                         "sub": {
                                             "type": "string",
-                                            "pattern": "^repo:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:ref:refs/heads/[^\\s]+$"
+                                            "pattern": "^repo:[A-Za-z0-9_.-]+@[1-9][0-9]*/[A-Za-z0-9_.-]+@[1-9][0-9]*:ref:refs/heads/[^\\s]+$"
                                         },
                                         "event_name": {
                                             "enum": [

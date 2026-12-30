@@ -1,7 +1,7 @@
 # Management agent interactions
 
-**Status:** **CURRENT source, dirty/unreleasable**; this is a source-backed view,
-not a live deployment claim. **TARGET/UNKNOWN:** provider-neutral
+**Status:** **CURRENT source**; this is a source-backed view, not a live
+deployment claim. **TARGET/UNKNOWN:** provider-neutral
 `github-service` and PR callback telemetry are not represented.
 
 Expand a task in **Management → Tasks** to see **Agent interactions** above

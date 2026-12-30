@@ -4,6 +4,8 @@
 venv/
 env/
 .ci-venv/
+.release-venv/
+.release-artifacts/
 .venw_ci/
 __pycache__/
 *.pyc

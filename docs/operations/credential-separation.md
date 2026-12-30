@@ -2,13 +2,13 @@
 
 ## Status terms
 
-- **CURRENT:** behavior visible in the dirty task-authority v2 source.
+- **CURRENT:** behavior visible in the clean task-authority v2 source.
 - **TARGET:** approved architectural direction not present in source.
 - **UNKNOWN:** live deployment, image, credential, or cross-service behavior not
   established by local source.
 
-The capability flow described below is **CURRENT source, dirty/unreleasable**;
-it is not evidence that a deployment or released image contains it.
+The capability flow described below is **CURRENT source**; it is not evidence
+that a deployment or released image contains it.
 
 GitHub App installation tokens are the only supported repository credentials.
 GitHub Actions submits work using OIDC; interactive submissions require a GitHub

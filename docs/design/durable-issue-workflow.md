@@ -1,6 +1,6 @@
 # Durable Issue Workflow
 
-**Status:** **CURRENT source, dirty/unreleasable:** GitHub Actions issue intake,
+**Status:** **CURRENT source:** GitHub Actions issue intake,
 gateway-owned SQLite v3, and supervisor-signed RS256 task capabilities are
 source-visible. They are not evidence of a live or released deployment.
 **TARGET/UNKNOWN:** the provider-neutral bidirectional event adapter and PR

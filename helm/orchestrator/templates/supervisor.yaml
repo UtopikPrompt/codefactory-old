@@ -8,8 +8,6 @@ metadata:
   name: {{ .Chart.Name }}-supervisor
   namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/managed-by: Helm
-  labels:
     app: orchestrator
     component: supervisor
     app.kubernetes.io/managed-by: Helm

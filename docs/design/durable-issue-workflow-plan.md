@@ -1,6 +1,6 @@
 # Durable Issue Workflow Plan
 
-**Status:** **CURRENT source, dirty/unreleasable:** the GitHub issue workflow and
+**Status:** **CURRENT source:** the GitHub issue workflow and
 task-capability v2 path are source-visible. **TARGET/UNKNOWN:** the
 provider-neutral bidirectional event adapter and PR callback are planned and
 unimplemented.

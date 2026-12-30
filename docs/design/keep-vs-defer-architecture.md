@@ -1,7 +1,7 @@
 # Repo-local minimal architecture note
 
 **Status: HISTORICAL/SUPERSEDED.** Retained as first-build guidance, not as the
-current implementation specification. **CURRENT source, dirty/unreleasable:**
+current implementation specification. **CURRENT source:**
 the resident supervisor, bounded workers, pinned role catalog, gateway-owned task
 v2, and RS256 capability flow supersede this note's generic runtime description.
 Provider-neutral `github-service` and PR callback behavior remain

@@ -2,7 +2,7 @@
 
 **Status:** **HISTORICAL/SUPERSEDED**. Approved for validation on 2026-10-10;
 retained for architectural history, not as the current API or runtime contract.
-**CURRENT source, dirty/unreleasable:** gateway-owned task v2 uses a gateway DB,
+**CURRENT source:** gateway-owned task v2 uses a gateway DB,
 supervisor-signed RS256 task capabilities, and separate supervisor/worker routes.
 **TARGET/UNKNOWN:** provider-neutral `github-service` and PR callback behavior are
 not defined by this historical document.

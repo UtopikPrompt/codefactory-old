@@ -566,7 +566,7 @@ def test_app_chart_lint_render_and_schema(helm_values):
               "githubAuth": {"audience": "https://gateway.test/tasks", "appId": "12",
               "repositories": [{"repository": "org/repo", "repository_id": "123", "repository_owner_id": "456",
               "installation_id": "789", "bindings": [{"workflow_ref": "org/repo/.github/workflows/drain.yaml@refs/heads/main",
-              "ref": "refs/heads/main", "sub": "repo:org/repo:ref:refs/heads/main", "event_name": "issues"}]}]},
+              "ref": "refs/heads/main", "sub": "repo:org@456/repo@123:ref:refs/heads/main", "event_name": "issues"}]}]},
               "management": {"enabled": True, "publicOrigin": "https://management.test",
                              "image": "registry.example.invalid/management@sha256:" + "a" * 64,
                              "admin": {"username": "admin"}}}

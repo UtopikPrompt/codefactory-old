@@ -2,19 +2,10 @@
 
 import json
 import os
-import sys
 import urllib.error
 import urllib.request
-from pathlib import Path
 
-try:
-    from .task_signing import broker_authorization, sign
-except ImportError:
-    sibling = str(Path(__file__).resolve().parent)
-    if sibling not in sys.path:
-        sys.path.insert(0, sibling)
-    sys.modules.pop("task_signing", None)
-    from task_signing import broker_authorization, sign
+from task_signing import broker_authorization, sign
 
 
 class BrokerError(RuntimeError):

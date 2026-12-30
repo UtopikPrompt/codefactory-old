@@ -40,8 +40,8 @@ semantics are described in the credential guide.
 Before an authorized rollout, rebuild/select all four orchestrator images, update
 source workflows and policies, and drain or separately reconcile old PAT tasks.
 Old credential artifacts cannot execute or silently become App-backed tasks.
-**CURRENT source is dirty/unreleasable**, so these documented contracts must not
-be treated as released-image behavior until a clean, reviewed release is selected.
+These contracts describe source behavior; infrastructure must select a clean,
+reviewed OCI release by digest before treating them as deployed behavior.
 Preserve GHCR and model credentials and existing catalog pinning. No live setup,
 deployment, credential mutation, task migration, or remote edit is performed by
 local validation. Verify live permissions, transport isolation, sandbox support,

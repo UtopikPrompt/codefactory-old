@@ -19,13 +19,12 @@ logger = logging.getLogger("gateway.github_auth")
 
 
 def default_subjects(repository, ref, repository_id, repository_owner_id):
-    legacy = "repo:" + repository + ":ref:" + ref
     if not all(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value)
                for value in (repository_id, repository_owner_id)):
-        return (legacy,)
+        return ()
     owner, name = repository.split("/")
     immutable = "repo:" + owner + "@" + repository_owner_id + "/" + name + "@" + repository_id + ":ref:" + ref
-    return legacy, immutable
+    return (immutable,)
 
 
 class AuthenticationError(Exception):
@@ -107,7 +106,10 @@ class GitHubAuth:
                             or binding["event_name"] not in ("issues", "workflow_dispatch")
                             or not isinstance(binding["ref"], str) or not binding["ref"].startswith("refs/heads/")
                             or binding["workflow_ref"] != repo + "/.github/workflows/drain.yaml@" + binding["ref"]
-                            or binding["sub"] != "repo:" + repo + ":ref:" + binding["ref"]):
+                            or binding["sub"] not in default_subjects(
+                                repo, binding["ref"], policy["repository_id"],
+                                policy["repository_owner_id"],
+                            )):
                         raise ValueError()
                 if repo.lower() in self.policies:
                     raise ValueError()

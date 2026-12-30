@@ -252,7 +252,7 @@ credential. A security rotation can make a historical set unusable; prepare a
 compatible set with valid credentials rather than weakening authentication.
 
 Stop and escalate for unverified artifact access, secret/history findings,
-unresolved dirty-source provenance, missing backup/restore evidence, active
+unresolved source provenance, missing backup/restore evidence, active
 unreconciled tasks, unsupported DB/catalog/credential combinations, ownership/PVC
 collisions, invalid callbacks/TLS, GPU/model readiness failure, insufficient
 capacity, or failed canary/monitoring. Leave intake closed when state integrity is

@@ -2,11 +2,12 @@
 
 Orchestrator image for the autonomous LangGraph supervisor loop.
 
-**CURRENT source, dirty/unreleasable:** the gateway owns task-state SQLite v3.
+**CURRENT source:** the gateway owns task-state SQLite v3.
 The supervisor uses an externally provisioned RS256 key pair to create short-lived
 `supervisor-broker` and task/attempt-bound `task-capability` JWTs. Only the
 supervisor mounts the private key; the gateway mounts the public key. This is
-not a released-image or live-runtime assertion.
+not a live-runtime assertion; deployment authority comes only from an immutable
+infra-selected artifact.
 
 Supervisor routes under `/api/v1/supervisor/tasks/*` are distinct from worker
 `/api/v1/tasks/{task_id}/broker` and candidate-result routes. **TARGET/UNKNOWN:**
