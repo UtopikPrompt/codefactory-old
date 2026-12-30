@@ -39,6 +39,7 @@ Worker configuration and mutable Job spec; the supervisor creates one Job per ta
         "name" "coder"
         "image" (required "worker.image must be a digest-only reference" .Values.worker.image)
         "imagePullPolicy" (.Values.worker.imagePullPolicy | default "IfNotPresent")
+        "securityContext" (dict "allowPrivilegeEscalation" true)
         "volumeMounts" (list
           (dict "name" "workspace" "mountPath" "/data/task-work")
           (dict "name" "loop-state" "mountPath" "/data/loop-state"))
