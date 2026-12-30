@@ -280,10 +280,10 @@ def test_ci_workflow_helm_configuration(tmp_path):
          "--values", "helm/orchestrator/example.values.yaml", "--set", "management.enabled=true"],
     ]
     assert environment["CHART_EXPECTED_IMAGES"].splitlines() == [
-        "ghcr.io/utopikprompt/codefactory-gateway@sha256:9032726b040f7d4b91ed6add5846732bbc41caed2f31c98d5b941139c3dfc32b",
-        "ghcr.io/utopikprompt/codefactory-management@sha256:e584de07fab9529d10f92dd123b06749d1921f8e750aff92b63d98e5508a0004",
-        "ghcr.io/utopikprompt/codefactory-supervisor@sha256:562dc64c74dd91f624bab357208bb13a3ef830c42e9b0cfd7d7b5791bf296601",
-        "ghcr.io/utopikprompt/codefactory-worker@sha256:745b15d59705471c02707e5f8910d90ed4bae24d2d160c67151c252ff80d6444",
+        "ghcr.io/utopikprompt/codefactory-gateway@sha256:397b6462196cebba2bde16328e43c2dbb61864effa6e16a3eabbf112fd60df64",
+        "ghcr.io/utopikprompt/codefactory-management@sha256:388aac6c39402cd81a7c0b475c7f07eff88ea9e3f744e41ab89114936887c508",
+        "ghcr.io/utopikprompt/codefactory-supervisor@sha256:1aa189a1e840d0deb169cb95788ef7aaafb17ba6edc832bd60120efd6b8b689e",
+        "ghcr.io/utopikprompt/codefactory-worker@sha256:a21832473969215f92a3bb8e599a8d11aea5ffdddde4278aa1d7b4a029123d55",
     ]
     environment["RENDERED_IMAGES"] = ""
     result = subprocess.run(
@@ -468,23 +468,29 @@ def test_empty_github_auth_renders_and_invalid_values_fail(tmp_path):
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/other", "refs/pull/1/merge"])
 @pytest.mark.parametrize("enabled", ["true", "false", "TRUE"])
 @pytest.mark.parametrize("validated", [True, False])
-def test_chart_publish_gate(event, ref, enabled, validated):
+@pytest.mark.parametrize("requested", [True, False])
+def test_chart_publish_gate(event, ref, enabled, validated, requested):
     job = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["publish-chart"]
     expression = " ".join(job["if"].removeprefix("${{").removesuffix("}}").split())
     assert expression == (
-        "success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
+        "success() && ( ( github.event_name == 'push' && "
         "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && "
-        "vars.HELM_CHART_PUBLISH_ENABLED == 'true'"
+        "vars.HELM_CHART_PUBLISH_ENABLED == 'true' ) || "
+        "(github.event_name == 'workflow_dispatch' && inputs.publish_chart == true) )"
     )
     expression = expression.replace("startsWith(github.ref, 'refs/tags/')", str(ref.startswith("refs/tags/")))
+    expression = expression.replace("inputs.publish_chart == true", repr(requested))
     for key, value in {
         "success()": validated, "github.event_name": event, "github.ref": ref,
         "vars.HELM_CHART_PUBLISH_ENABLED": enabled,
     }.items():
         expression = expression.replace(key, repr(value))
     actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-    assert actual == (validated and event in ("push", "workflow_dispatch")
-                      and (ref == "refs/heads/main" or ref.startswith("refs/tags/")) and enabled == "true")
+    assert actual == (validated and (
+        (event == "push" and (ref == "refs/heads/main" or ref.startswith("refs/tags/"))
+         and enabled == "true")
+        or (event == "workflow_dispatch" and requested)
+    ))
     assert job["needs"] == ["lint", "test", "chart-validation"]
 
 
@@ -499,7 +505,7 @@ def test_chart_publish_gate(event, ref, enabled, validated):
         "v1.2.3-01", "v1.2.3-rc_1",
         "1.2.3+build", "dev", "1.2.3/other", "1.2.3\ninjected", "",
     )],
-    ("refs/heads/other", None), ("refs/pull/1/merge", None),
+    ("refs/heads/other", "0.0.0-sha." + "a" * 40), ("refs/pull/1/merge", None),
 ])
 def test_chart_version_selection(tmp_path, ref, version):
     job = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["publish-chart"]
@@ -508,7 +514,8 @@ def test_chart_version_selection(tmp_path, ref, version):
     output = tmp_path / "output"
     result = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", selector["run"]], check=False, capture_output=True, text=True,
-        env={**os.environ, "GITHUB_REF": ref, "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(output)},
+        env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
+             "GITHUB_REF": ref, "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(output)},
     )
     assert (result.returncode == 0) == (version is not None), result.stderr
     if version is None:
@@ -651,8 +658,9 @@ def test_chart_publication_is_commit_addressed_and_refuses_overwrite():
         in login_step["run"]
 
     assert workflow["env"]["PUBLISH_IMAGES"] == (
-        "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
-        "github.ref == 'refs/heads/main' && vars.GHCR_PUBLISH_ENABLED == 'true' }}"
+        "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "vars.GHCR_PUBLISH_ENABLED == 'true') || "
+        "(github.event_name == 'workflow_dispatch' && inputs.publish_images == true) }}"
     )
     build_images = workflow["jobs"]["build-images"]
     image_step = next(
@@ -684,15 +692,20 @@ def test_ci_has_no_release_manifest_pipeline():
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "release"])
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/other", "refs/pull/1/merge"])
 @pytest.mark.parametrize("enabled", ["true", "false", "TRUE"])
-def test_image_publish_gate(event, ref, enabled):
+@pytest.mark.parametrize("requested", [True, False])
+def test_image_publish_gate(event, ref, enabled, requested):
     workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
     expression = workflow["env"]["PUBLISH_IMAGES"].removeprefix("${{").removesuffix("}}")
+    expression = expression.replace("inputs.publish_images == true", repr(requested))
     for key, value in {
         "github.event_name": event, "github.ref": ref, "vars.GHCR_PUBLISH_ENABLED": enabled,
     }.items():
         expression = expression.replace(key, repr(value))
     actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-    assert actual == (event in ("push", "workflow_dispatch") and ref == "refs/heads/main" and enabled == "true")
+    assert actual == (
+        (event == "push" and ref == "refs/heads/main" and enabled == "true")
+        or (event == "workflow_dispatch" and requested)
+    )
     build_images = workflow["jobs"]["build-images"]
     assert build_images["needs"] == ["lint", "test", "chart-validation", "set-image-tag"]
     login_step = next(step for step in build_images["steps"] if step["name"] == "Log in to GHCR")
@@ -781,7 +794,7 @@ def test_pod_owning_orchestrator_resources_use_release_prefix_and_valid_selector
     assert job_spec["ttlSecondsAfterFinished"] == 900
     assert job_spec["template"]["spec"]["containers"][0]["image"] == (
         "ghcr.io/utopikprompt/codefactory-worker"
-        "@sha256:745b15d59705471c02707e5f8910d90ed4bae24d2d160c67151c252ff80d6444"
+        "@sha256:a21832473969215f92a3bb8e599a8d11aea5ffdddde4278aa1d7b4a029123d55"
     )
     worker_env = {entry["name"]: entry.get("value")
                   for entry in job_spec["template"]["spec"]["containers"][0]["env"]}
