@@ -18,7 +18,7 @@ githubAuth:
 # Supervisor (codefactory-supervisor) Deployment — the resident LangGraph loop.
 # Shared values for both the supervisor and task-acceptor resources.
 supervisor:
-  image: "ghcr.io/utopikprompt/codefactory-supervisor@sha256:1aa189a1e840d0deb169cb95788ef7aaafb17ba6edc832bd60120efd6b8b689e"
+  image: "ghcr.io/utopikprompt/codefactory-supervisor@sha256:25b4e330dfc19a28ede1228456dc336752e2662489fa260a0ae796702e10ffcc"
   imagePullPolicy: Always
   replicas: 1
   labels:
@@ -60,7 +60,7 @@ supervisor:
 # are grouped here.
 worker:
   name: worker
-  image: "ghcr.io/utopikprompt/codefactory-worker@sha256:a21832473969215f92a3bb8e599a8d11aea5ffdddde4278aa1d7b4a029123d55"
+  image: "ghcr.io/utopikprompt/codefactory-worker@sha256:14c3587ace73494cb5dd2ee75c830624e6e0ab3da166f202f58cd7a5d2cd40c6"
   imagePullPolicy: Always
   labels:
     app: orchestrator
@@ -81,7 +81,7 @@ worker:
 # (e.g. `docker buildx build`), exactly like the supervisor and coder-worker
 # images. Overridable via values.
 gateway:
-  image: "ghcr.io/utopikprompt/codefactory-gateway@sha256:397b6462196cebba2bde16328e43c2dbb61864effa6e16a3eabbf112fd60df64"
+  image: "ghcr.io/utopikprompt/codefactory-gateway@sha256:6ce1566a585636af6f8358c600c10d0a8e54133f4a7cbee1a462f51a48fb7173"
   imagePullPolicy: IfNotPresent
   transportMode: edge-tls
   ingress:
@@ -134,7 +134,7 @@ agentCatalog:
 
 management:
   enabled: false
-  image: "ghcr.io/utopikprompt/codefactory-management@sha256:388aac6c39402cd81a7c0b475c7f07eff88ea9e3f744e41ab89114936887c508"
+  image: "ghcr.io/utopikprompt/codefactory-management@sha256:3ee059a9eac29571211bc2ef10c6d12d023d087b406aa853e7951246763188ed"
   imagePullPolicy: IfNotPresent
   github:
     clientId: ""
