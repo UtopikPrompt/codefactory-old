@@ -4,8 +4,25 @@ Application source for the Code Factory task orchestration system. This
 repository owns the gateway, management UI/API, supervisor, worker, and the
 `orchestrator` Helm chart.
 
+## Documentation status
+
+- **CURRENT:** source-verified gateway-owned task-state v3, RS256 capabilities,
+  and an externally provisioned `secretRefs.taskCapability` key pair. The
+  supervisor alone has the private key; the gateway has only the public key.
+- **CURRENT source:** the task-capability implementation is releasable from
+  clean commits and its OCI artifacts are selected by immutable digest. No live
+  deployment or runtime compatibility is implied by source alone.
+- **TARGET/UNKNOWN:** provider-neutral `github-service` adaptation and inbound
+  PR-comment/review callbacks. Their routes and contracts are not implemented or
+  inferred here. GitHub-specific Actions intake and direct GitHub API
+  publication remain separate from that target.
+- **THINKTANK MVP:** see [Code Factory thinktank overview](docs/design/codefactory-overview.md)
+  for the CF-D01–CF-D04 record, gate/feedback/module/audit implementation scope,
+  and proposal statuses.
+
 - Runtime components: `orchestrator/`
 - Application chart: `helm/orchestrator/`
+- Inference consumer contract: `docs/design/inference-integration.md`
 - Infrastructure selection and deployment operations: the
 	[infra-codefactory repository](https://github.com/UtopikLab/infra-codefactory)
 
@@ -14,10 +31,8 @@ perform a deployment cutover.
 
 The chart has no mutable image defaults. Gateway, supervisor, worker, and
 management images must be digest-only `repository@sha256:...` references.
-Tracked `registry.example.invalid` values are non-live validation sentinels
-and cannot be deployed. A release must replace all four with independently
-verified registry digests. Helm validation rejects tags and separate image
-digest overlays.
+Tracked image values must be independently verified immutable registry
+digests. Helm validation rejects tags and separate image digest overlays.
 
 ## CI Pipeline
 

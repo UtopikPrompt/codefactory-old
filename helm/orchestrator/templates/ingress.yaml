@@ -22,7 +22,7 @@ metadata:
     app: {{ .Chart.Name }}
     component: orchestrator-gateway
     app.kubernetes.io/component: task-acceptor
-    app.k8s.io/managed-by: Helm
+    app.kubernetes.io/managed-by: Helm
 spec:
   {{- if eq .Values.gateway.ingress.tlsTermination "internal" }}
   tls:
@@ -58,7 +58,7 @@ metadata:
   labels:
     app: {{ .Chart.Name }}
     component: management
-    app.k8s.io/managed-by: Helm
+    app.kubernetes.io/managed-by: Helm
 spec:
   {{- if eq .Values.management.ingress.tlsTermination "internal" }}
   tls:

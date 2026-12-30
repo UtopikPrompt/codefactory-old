@@ -21,6 +21,16 @@
                     "pattern": "^[-._A-Za-z0-9]+$"
                 }
             }
+        },
+        "taskCapabilityReference": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "privateKey", "publicKey"],
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+                "privateKey": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[-._A-Za-z0-9]+$"},
+                "publicKey": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[-._A-Za-z0-9]+$"}
+            }
         }
     },
     "title": "orchestrator values",
@@ -40,7 +50,7 @@
             "required": [
                 "githubAppKey",
                 "managementServiceToken",
-                "supervisorServiceToken",
+                "taskCapability",
                 "openaiApiKey",
                 "coderApiKey",
                 "managementAdminPassword",
@@ -53,8 +63,8 @@
                 "managementServiceToken": {
                     "$ref": "#/definitions/secretReference"
                 },
-                "supervisorServiceToken": {
-                    "$ref": "#/definitions/secretReference"
+                "taskCapability": {
+                    "$ref": "#/definitions/taskCapabilityReference"
                 },
                 "openaiApiKey": {
                     "$ref": "#/definitions/secretReference"
@@ -193,7 +203,7 @@
                                         },
                                         "sub": {
                                             "type": "string",
-                                            "pattern": "^repo:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:ref:refs/heads/[^\\s]+$"
+                                            "pattern": "^repo:[A-Za-z0-9_.-]+@[1-9][0-9]*/[A-Za-z0-9_.-]+@[1-9][0-9]*:ref:refs/heads/[^\\s]+$"
                                         },
                                         "event_name": {
                                             "enum": [
@@ -462,7 +472,7 @@
                 },
                 "auth": {
                     "not": {},
-                    "description": "Set secretRefs.supervisorServiceToken to a pre-provisioned Secret."
+                    "description": "Supervisor-only task signing capability is configured by secretRefs.taskCapability."
                 },
                 "config": {
                     "type": "object",
@@ -763,15 +773,13 @@
                         }
                     }
                 },
-                "taskCredentialTtlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 604800
-                },
                 "taskJobTtlSecondsAfterFinished": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 604800
+                },
+                "taskCredentialTtlSeconds": {
+                    "not": {}
                 },
                 "persistence": {
                     "type": "object",
@@ -886,283 +894,12 @@
                 }
             }
         },
-        "global": {
-            "type": "object",
-            "properties": {
-                "IMAGE_REGISTRY": {
-                    "type": "string"
-                },
-                "imagePullSecrets": {
-                    "type": "string"
-                }
-            }
-        },
-        "IMAGE": {
-            "type": "string"
-        },
-        "WORKER_IMAGE": {
-            "type": "string"
-        },
         "namespaces": {
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "create": {
                     "type": "boolean"
-                },
-                "inference": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string"
-                        },
-                        "labels": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                },
-                "orchestrator": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string"
-                        },
-                        "labels": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "nvidia-device-plugin": {
-            "type": "object",
-            "properties": {
-                "enabled": {
-                    "type": "boolean"
-                },
-                "allowDefaultNamespace": {
-                    "type": "boolean"
-                },
-                "namespaceOverride": {
-                    "type": "string"
-                },
-                "inference": {
-                    "type": "object",
-                    "properties": {
-                        "image": {
-                            "type": "string"
-                        },
-                        "imagePullPolicy": {
-                            "type": "string"
-                        },
-                        "real": {
-                            "type": "boolean"
-                        },
-                        "verified": {
-                            "type": "string"
-                        },
-                        "configMaps": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": "string"
-                                    },
-                                    "model": {
-                                        "type": "object",
-                                        "properties": {
-                                            "model-dir": {
-                                                "type": "string"
-                                            },
-                                            "model-format": {
-                                                "type": "string"
-                                            },
-                                            "model-name": {
-                                                "type": "string"
-                                            },
-                                            "ctx-size": {
-                                                "type": "string"
-                                            },
-                                            "tensor-type": {
-                                                "type": "string"
-                                            },
-                                            "rope-freq-base": {
-                                                "type": "string"
-                                            },
-                                            "rope-freq-scale": {
-                                                "type": "string"
-                                            },
-                                            "port": {
-                                                "type": "string"
-                                            },
-                                            "host": {
-                                                "type": "string"
-                                            },
-                                            "keep-ctx": {
-                                                "type": "string"
-                                            },
-                                            "no-display": {
-                                                "type": "string"
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "gpuDeviceIds": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        },
-                        "resources": {
-                            "type": "object",
-                            "properties": {
-                                "cpuRequest": {
-                                    "type": "string"
-                                },
-                                "cpuLimit": {
-                                    "type": "string"
-                                },
-                                "gpu": {
-                                    "type": "string"
-                                },
-                                "memory": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "ingress": {
-                            "type": "object",
-                            "properties": {
-                                "host": {
-                                    "type": "string"
-                                },
-                                "path": {
-                                    "type": "string"
-                                },
-                                "entrypoints": {
-                                    "type": "string"
-                                },
-                                "middlewares": {
-                                    "type": "string"
-                                },
-                                "method": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "pvc": {
-                            "type": "object",
-                            "properties": {
-                                "name": {
-                                    "type": "string"
-                                },
-                                "storageClassName": {
-                                    "type": "string"
-                                },
-                                "accessMode": {
-                                    "type": "string"
-                                },
-                                "size": {
-                                    "type": "string"
-                                },
-                                "mountPath": {
-                                    "type": "string"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "orchestrator": {
-            "type": "object",
-            "properties": {
-                "image": {
-                    "type": "string"
-                },
-                "imagePullPolicy": {
-                    "type": "string"
-                },
-                "real": {
-                    "type": "boolean"
-                },
-                "verified": {
-                    "type": "string"
-                },
-                "config": {
-                    "type": "object",
-                    "properties": {
-                        "max-iterations": {
-                            "type": "string"
-                        },
-                        "task-wait-seconds": {
-                            "type": "string"
-                        },
-                        "loop-state-dir": {
-                            "type": "string"
-                        },
-                        "judge-url": {
-                            "type": "string"
-                        },
-                        "judge-model": {
-                            "type": "string"
-                        }
-                    }
-                },
-                "judge": {
-                    "type": "object",
-                    "properties": {
-                        "host": {
-                            "type": "string"
-                        },
-                        "port": {
-                            "type": "string"
-                        }
-                    }
-                },
-                "ingress": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean"
-                        },
-                        "ingressClassName": {
-                            "type": "string"
-                        },
-                        "entrypoints": {
-                            "type": "string"
-                        }
-                    }
-                }
-            }
-        }
-    },
-    "definitions": {
-        "secretReference": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-                "name",
-                "key"
-            ],
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "maxLength": 253,
-                    "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
-                },
-                "key": {
-                    "type": "string",
-                    "minLength": 1,
-                    "pattern": "^[A-Za-z0-9_.-]+$"
                 }
             }
         }
@@ -1179,7 +916,7 @@
                                 }
                             }
                         },
-                        "supervisorServiceToken": {
+                        "taskCapability": {
                             "properties": {
                                 "name": {
                                     "minLength": 1

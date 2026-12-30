@@ -23,7 +23,11 @@ APP_VALUES = yaml.safe_load((Path(__file__).resolve().parents[2] / "helm/orchest
 SECRET_REFS = {
     "githubAppKey": {"name": "test-app-key", "key": "private-key.pem"},
     "managementServiceToken": {"name": "test-management-token", "key": "token"},
-    "supervisorServiceToken": {"name": "test-supervisor-token", "key": "token"},
+    "taskCapability": {
+        "name": "test-task-capability",
+        "privateKey": "private-key.pem",
+        "publicKey": "public-key.pem",
+    },
     "openaiApiKey": {"name": "", "key": "api-key"},
     "coderApiKey": {"name": "", "key": "api-key"},
     "managementAdminPassword": {"name": "test-admin-password", "key": "password"},
@@ -656,7 +660,6 @@ def test_adapter_to_real_gateway_contract(boundary, monkeypatch, tmp_path, auth_
 
     monkeypatch.setattr(gateway, "_github", Mock(side_effect=github))
     monkeypatch.setattr(gateway, "_validate_repository", Mock(wraps=gateway._validate_repository))
-    monkeypatch.setattr(gateway, "_create_task_secret", Mock(return_value="test-uid"))
     http_server = gateway.ThreadingHTTPServer(("127.0.0.1", 0), gateway.Handler)
     thread = threading.Thread(target=http_server.serve_forever, daemon=True)
     thread.start()
@@ -681,7 +684,6 @@ def test_adapter_to_real_gateway_contract(boundary, monkeypatch, tmp_path, auth_
         accepted = client.post("/management/api/tasks", json={"repo": "org/repo", "issue_number": 7})
         if github_status != 200:
             assert accepted.status_code == 403
-            gateway._create_task_secret.assert_not_called()
             assert client.get("/management/api/tasks").json()["total"] == 0
             return
         assert accepted.status_code == 202

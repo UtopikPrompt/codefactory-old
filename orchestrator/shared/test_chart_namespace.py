@@ -12,6 +12,26 @@ CHART = Path(__file__).resolve().parents[2] / "helm/orchestrator"
 WORKFLOW = CHART.parents[1] / ".github/workflows/ci.yml"
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    pass
+
+
+def construct_unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise AssertionError(f"duplicate Helm mapping key {key!r}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    construct_unique_mapping,
+)
+
+
 def _matrix_environments(workflow):
     matrix = workflow["jobs"]["test"]["strategy"]["matrix"]
     entries = [{"slice": name} for name in matrix["slice"]]
@@ -260,8 +280,10 @@ def test_ci_workflow_helm_configuration(tmp_path):
          "--values", "helm/orchestrator/example.values.yaml", "--set", "management.enabled=true"],
     ]
     assert environment["CHART_EXPECTED_IMAGES"].splitlines() == [
-        f"registry.example.invalid/codefactory-{service}@sha256:{digit * 64}"
-        for service, digit in (("gateway", "3"), ("management", "4"), ("supervisor", "1"), ("worker", "2"))
+        "ghcr.io/utopikprompt/codefactory-gateway@sha256:6ce1566a585636af6f8358c600c10d0a8e54133f4a7cbee1a462f51a48fb7173",
+        "ghcr.io/utopikprompt/codefactory-management@sha256:3ee059a9eac29571211bc2ef10c6d12d023d087b406aa853e7951246763188ed",
+        "ghcr.io/utopikprompt/codefactory-supervisor@sha256:25b4e330dfc19a28ede1228456dc336752e2662489fa260a0ae796702e10ffcc",
+        "ghcr.io/utopikprompt/codefactory-worker@sha256:14c3587ace73494cb5dd2ee75c830624e6e0ab3da166f202f58cd7a5d2cd40c6",
     ]
     environment["RENDERED_IMAGES"] = ""
     result = subprocess.run(
@@ -277,6 +299,22 @@ def test_namespace_is_not_a_chart_value():
         assert "namespace" not in yaml.safe_load((CHART / filename).read_text())
     schema = yaml.safe_load((CHART / "values.schema.json").read_text())
     assert "namespace" not in schema["properties"]
+    assert not {"global", "IMAGE", "WORKER_IMAGE", "nvidia-device-plugin", "orchestrator"} & schema["properties"].keys()
+
+
+def test_rendered_manifests_have_unique_mapping_keys():
+    result = subprocess.run(
+        [
+            "helm", "template", "orchestrator", str(CHART),
+            "--namespace", "orchestrator",
+            "--values", str(CHART / "example.values.yaml"),
+            "--set", "management.enabled=true",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert list(yaml.load_all(result.stdout, Loader=UniqueKeyLoader))
 
 
 def test_judge_url_and_review_margin_render():
@@ -430,23 +468,29 @@ def test_empty_github_auth_renders_and_invalid_values_fail(tmp_path):
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/other", "refs/pull/1/merge"])
 @pytest.mark.parametrize("enabled", ["true", "false", "TRUE"])
 @pytest.mark.parametrize("validated", [True, False])
-def test_chart_publish_gate(event, ref, enabled, validated):
+@pytest.mark.parametrize("requested", [True, False])
+def test_chart_publish_gate(event, ref, enabled, validated, requested):
     job = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["publish-chart"]
     expression = " ".join(job["if"].removeprefix("${{").removesuffix("}}").split())
     assert expression == (
-        "success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
+        "success() && ( ( github.event_name == 'push' && "
         "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && "
-        "vars.HELM_CHART_PUBLISH_ENABLED == 'true'"
+        "vars.HELM_CHART_PUBLISH_ENABLED == 'true' ) || "
+        "(github.event_name == 'workflow_dispatch' && inputs.publish_chart == true) )"
     )
     expression = expression.replace("startsWith(github.ref, 'refs/tags/')", str(ref.startswith("refs/tags/")))
+    expression = expression.replace("inputs.publish_chart == true", repr(requested))
     for key, value in {
         "success()": validated, "github.event_name": event, "github.ref": ref,
         "vars.HELM_CHART_PUBLISH_ENABLED": enabled,
     }.items():
         expression = expression.replace(key, repr(value))
     actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-    assert actual == (validated and event in ("push", "workflow_dispatch")
-                      and (ref == "refs/heads/main" or ref.startswith("refs/tags/")) and enabled == "true")
+    assert actual == (validated and (
+        (event == "push" and (ref == "refs/heads/main" or ref.startswith("refs/tags/"))
+         and enabled == "true")
+        or (event == "workflow_dispatch" and requested)
+    ))
     assert job["needs"] == ["lint", "test", "chart-validation"]
 
 
@@ -461,7 +505,7 @@ def test_chart_publish_gate(event, ref, enabled, validated):
         "v1.2.3-01", "v1.2.3-rc_1",
         "1.2.3+build", "dev", "1.2.3/other", "1.2.3\ninjected", "",
     )],
-    ("refs/heads/other", None), ("refs/pull/1/merge", None),
+    ("refs/heads/other", "0.0.0-sha." + "a" * 40), ("refs/pull/1/merge", None),
 ])
 def test_chart_version_selection(tmp_path, ref, version):
     job = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["publish-chart"]
@@ -470,7 +514,8 @@ def test_chart_version_selection(tmp_path, ref, version):
     output = tmp_path / "output"
     result = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", selector["run"]], check=False, capture_output=True, text=True,
-        env={**os.environ, "GITHUB_REF": ref, "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(output)},
+        env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
+             "GITHUB_REF": ref, "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(output)},
     )
     assert (result.returncode == 0) == (version is not None), result.stderr
     if version is None:
@@ -613,8 +658,9 @@ def test_chart_publication_is_commit_addressed_and_refuses_overwrite():
         in login_step["run"]
 
     assert workflow["env"]["PUBLISH_IMAGES"] == (
-        "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
-        "github.ref == 'refs/heads/main' && vars.GHCR_PUBLISH_ENABLED == 'true' }}"
+        "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "vars.GHCR_PUBLISH_ENABLED == 'true') || "
+        "(github.event_name == 'workflow_dispatch' && inputs.publish_images == true) }}"
     )
     build_images = workflow["jobs"]["build-images"]
     image_step = next(
@@ -646,15 +692,20 @@ def test_ci_has_no_release_manifest_pipeline():
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "release"])
 @pytest.mark.parametrize("ref", ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/other", "refs/pull/1/merge"])
 @pytest.mark.parametrize("enabled", ["true", "false", "TRUE"])
-def test_image_publish_gate(event, ref, enabled):
+@pytest.mark.parametrize("requested", [True, False])
+def test_image_publish_gate(event, ref, enabled, requested):
     workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
     expression = workflow["env"]["PUBLISH_IMAGES"].removeprefix("${{").removesuffix("}}")
+    expression = expression.replace("inputs.publish_images == true", repr(requested))
     for key, value in {
         "github.event_name": event, "github.ref": ref, "vars.GHCR_PUBLISH_ENABLED": enabled,
     }.items():
         expression = expression.replace(key, repr(value))
     actual = eval(expression.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
-    assert actual == (event in ("push", "workflow_dispatch") and ref == "refs/heads/main" and enabled == "true")
+    assert actual == (
+        (event == "push" and ref == "refs/heads/main" and enabled == "true")
+        or (event == "workflow_dispatch" and requested)
+    )
     build_images = workflow["jobs"]["build-images"]
     assert build_images["needs"] == ["lint", "test", "chart-validation", "set-image-tag"]
     login_step = next(step for step in build_images["steps"] if step["name"] == "Log in to GHCR")
@@ -742,7 +793,8 @@ def test_pod_owning_orchestrator_resources_use_release_prefix_and_valid_selector
     assert job_spec["activeDeadlineSeconds"] == 900
     assert job_spec["ttlSecondsAfterFinished"] == 900
     assert job_spec["template"]["spec"]["containers"][0]["image"] == (
-        "registry.example.invalid/codefactory-worker@sha256:" + "2" * 64
+        "ghcr.io/utopikprompt/codefactory-worker"
+        "@sha256:14c3587ace73494cb5dd2ee75c830624e6e0ab3da166f202f58cd7a5d2cd40c6"
     )
     worker_env = {entry["name"]: entry.get("value")
                   for entry in job_spec["template"]["spec"]["containers"][0]["env"]}
@@ -781,6 +833,25 @@ def test_task_state_static_storage_is_opt_in_prebound_with_delete_policy(tmp_pat
     for item in storage.values():
         assert "annotations" not in item["metadata"]
         assert item["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "Helm"
+
+
+def test_chart_resources_use_only_standard_helm_managed_label():
+    rendered = subprocess.run(
+        ["helm", "template", "orchestrator", str(CHART), "--namespace", "orchestrator"],
+        check=True, capture_output=True, text=True,
+    )
+    assert "app.k8s.io/managed-by" not in rendered.stdout
+    resources = [item for item in yaml.safe_load_all(rendered.stdout) if item]
+    managed_resources = [
+        item for item in resources
+        if item.get("kind") in {"Deployment", "Ingress", "PersistentVolumeClaim",
+                                 "Service", "ServiceAccount"}
+    ]
+    assert managed_resources
+    assert all(
+        item["metadata"].get("labels", {}).get("app.kubernetes.io/managed-by") == "Helm"
+        for item in managed_resources
+    )
 
 
 @pytest.mark.parametrize("field,value", [

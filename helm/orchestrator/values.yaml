@@ -18,8 +18,7 @@ githubAuth:
 # Supervisor (codefactory-supervisor) Deployment — the resident LangGraph loop.
 # Shared values for both the supervisor and task-acceptor resources.
 supervisor:
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-supervisor@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  image: "ghcr.io/utopikprompt/codefactory-supervisor@sha256:25b4e330dfc19a28ede1228456dc336752e2662489fa260a0ae796702e10ffcc"
   imagePullPolicy: Always
   replicas: 1
   labels:
@@ -61,8 +60,7 @@ supervisor:
 # are grouped here.
 worker:
   name: worker
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-worker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  image: "ghcr.io/utopikprompt/codefactory-worker@sha256:14c3587ace73494cb5dd2ee75c830624e6e0ab3da166f202f58cd7a5d2cd40c6"
   imagePullPolicy: Always
   labels:
     app: orchestrator
@@ -83,15 +81,13 @@ worker:
 # (e.g. `docker buildx build`), exactly like the supervisor and coder-worker
 # images. Overridable via values.
 gateway:
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-gateway@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  image: "ghcr.io/utopikprompt/codefactory-gateway@sha256:6ce1566a585636af6f8358c600c10d0a8e54133f4a7cbee1a462f51a48fb7173"
   imagePullPolicy: IfNotPresent
   transportMode: edge-tls
   ingress:
     host: "codefactory.local"
     tlsTermination: internal
     tlsSecretName: "orchestrator-gateway-tls"
-  taskCredentialTtlSeconds: 86400
   taskJobTtlSecondsAfterFinished: 86400
   replicas: 1
   persistence:
@@ -138,8 +134,7 @@ agentCatalog:
 
 management:
   enabled: false
-  # Non-live validation reference. Release overlays must replace this with a real digest.
-  image: "registry.example.invalid/codefactory-management@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+  image: "ghcr.io/utopikprompt/codefactory-management@sha256:3ee059a9eac29571211bc2ef10c6d12d023d087b406aa853e7951246763188ed"
   imagePullPolicy: IfNotPresent
   github:
     clientId: ""
@@ -161,14 +156,15 @@ management:
 
 # References to pre-provisioned Kubernetes Secrets. No secret values belong in Helm.
 secretRefs:
+  taskCapability:
+    name: codefactory-task-capability
+    privateKey: private-key.pem
+    publicKey: public-key.pem
   githubAppKey:
     name: codefactory-github-app-key
     key: private-key.pem
   managementServiceToken:
     name: codefactory-management-service
-    key: token
-  supervisorServiceToken:
-    name: codefactory-supervisor-auth
     key: token
   openaiApiKey:
     name: codefactory-openai-api-key

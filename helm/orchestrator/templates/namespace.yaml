@@ -8,4 +8,5 @@ metadata:
   labels:
     app.kubernetes.io/part-of: {{ .Chart.Name }}
     app.kubernetes.io/component: orchestrator
+    app.kubernetes.io/managed-by: Helm
 {{- end }}

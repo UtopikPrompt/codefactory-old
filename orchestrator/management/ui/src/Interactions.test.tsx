@@ -96,7 +96,9 @@ test('shows newest operational events first with accurate older-event context an
     expect(within(flow).getByText('Review topics: tests, correctness')).toBeInTheDocument()
     expect(within(flow).getByText('Recorded score: 0.40 / 1')).toBeInTheDocument()
     expect(within(flow).getByText(/No reason was recorded for this event\./)).toBeInTheDocument()
-    expect(within(items[0]).getByText(/Next older event:/)).toHaveTextContent('Saved plan reused · Attempt 2 · Supervisor')
+    expect(within(items[0]).getByText(/Next older event:/).closest('p')).toHaveTextContent(
+        'Saved plan reused · Attempt 2 · Supervisor',
+    )
     expect(within(items[2]).getByText(/No earlier event is available in retained history/)).toBeInTheDocument()
     expect(within(flow).queryByText(/prompt|private review/i)).not.toBeInTheDocument()
 })

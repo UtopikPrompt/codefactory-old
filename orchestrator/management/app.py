@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic
 
-TASK_FIELDS = ("task_id", "repo", "issue_number", "status", "lifecycle", "credential_cleanup",
+TASK_FIELDS = ("task_id", "repo", "issue_number", "status",
                "role", "retry_of", "retry_task_id", "attempts", "config_version", "config_hash")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 TASK_ID = re.compile(r"[0-9a-f]{32}")
@@ -359,7 +359,7 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             "pr-policy-required", "pr-base-branch-not-allowed", "pr-reviewer-policy-invalid",
             "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
             "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
-            "judge-rejected",
+            "judge-rejected", "human-feedback-revision",
         }
         topics = ("tests", "correctness", "security", "scope", "patch-integrity")
         safe_events = []
