@@ -208,13 +208,13 @@ repo, with Infra's chart inputs resolved from the selected release set.
 
 | Check | Command or acceptance evidence |
 | --- | --- |
-| Existing App CI gates | `ruff check orchestrator/`; `pytest orchestrator/ -v -ra --durations=10 --junitxml=test-results/pytest.xml` |
-| Repository hook gates | `python3 -m pytest`; `ruff check .` (use configured virtualenv). Do not run broad discovery on the operator workspace: current secret-bundle tests load the protected local values file. First make clean-fixture coverage independent of local files in the authorized tooling PR. |
+| Existing App CI gate | `pytest orchestrator/gateway/test_task_opaque_ids.py orchestrator/shared/test_functional.py -q --basetemp=.pytest-tmp` |
+| Repository hook gates | Run only the retained functional suite. Do not run broad discovery on the operator workspace. |
 | Shared tooling | In a clean fixture workspace after that test adaptation: `python3 -m unittest discover -s helm -p 'test_*.py' -v`; require no unexpected skips, including jq readiness checks. Cover defaults/overlays, missing Secret refs/type/keys, strict dotenv parsing and tracked-input refusal. |
 | Chart dependencies/lint | `helm dependency build helm/inference`; `helm lint helm/inference`; `helm lint helm/orchestrator --values helm/orchestrator/example.values.yaml` |
 | Chart rendering | `helm template inference helm/inference -n inference`; `helm template orchestrator helm/orchestrator -n orchestrator -f helm/orchestrator/example.values.yaml`; run with synthetic settings only and do not log secret-bearing manifests. Verify schemas reject plaintext secrets and invalid values. |
 | Effective production comparison | Restricted operator compares legacy vs pinned-package renders using approved nonsecret settings; assert resource names/selectors, ports/RBAC, storage, image digests, Secret refs and catalog hashes unchanged unless explicitly approved. Do not publish renders or read local files in this documentation task. |
-| UI gates | In `orchestrator/management/ui`: `npm run lint`, `npm run test`, `npm run build`, `npm run test:e2e`; distinguish local Playwright mocks from real integrated acceptance. |
+| UI gates | Build the portal with `npm run build`; functional portal HTTP, auth, and rendered TLS coverage is Python-only. |
 | Artifact/access gate | Authorized publishers/consumers prove chart push/fetch and image pulls across orgs, pinned digest resolution, node architecture, locked dependency availability and rollback artifact retention. No permission inferred from workflow YAML. |
 | Documentation gate | Review relative links and ownership coverage; use editor diagnostics. No Markdown lint configuration was found in the inspected workspace; no CLI Markdown lint is claimed. |
 

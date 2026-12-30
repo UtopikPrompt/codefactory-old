@@ -222,7 +222,21 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
                 "SELECT result FROM tasks WHERE task_id=?", (task_id,)
             ).fetchone()[0] is None
 
-        result = {**mismatched, "task_id": task_id}
+        result = {
+            "task_id": task_id,
+            "repo": "org/repo",
+            "issue_number": 2,
+            "status": "candidate",
+            "validation": {"status": "passed"},
+            "patch": "verified candidate",
+            "attempt": 1,
+        }
+        owner = "ready-workflow"
+        with sqlite3.connect(environment["TASK_DB_PATH"]) as database:
+            database.execute(
+                "UPDATE tasks SET claim_owner=? WHERE task_id=?",
+                (owner, task_id),
+            )
         assert _request(
             "POST", f"/api/v1/tasks/{task_id}", result, task_token=task_capability
         )[0] == 200
@@ -232,6 +246,40 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
             ).fetchone()
         assert stored[:2] == (task_id, 2)
         assert json.loads(stored[2]) == result
+
+        broker_token = jwt.encode({
+            "iss": "codefactory-supervisor",
+            "aud": "codefactory-gateway",
+            "iat": now,
+            "exp": now + 900,
+            "jti": uuid.uuid4().hex,
+            "purpose": "supervisor-broker",
+        }, private_path.read_bytes(), algorithm="RS256")
+        pr_url = "https://github.com/org/repo/pull/42"
+        transition = {
+            "owner": owner,
+            "attempt": 1,
+            "updates": {"pr_url": pr_url},
+        }
+        assert _request(
+            "POST", f"/api/v1/supervisor/tasks/{task_id}/transition",
+            transition, task_token=broker_token,
+        )[0] == 200
+        completed = {
+            "task_id": task_id,
+            "status": "completed",
+            "pr_url": pr_url,
+            "claim_owner": owner,
+            "attempt": 1,
+        }
+        assert _request(
+            "POST", f"/api/v1/supervisor/tasks/{task_id}",
+            completed, task_token=broker_token,
+        )[0] == 200
+        ready = _request("GET", f"/api/v1/tasks/{task_id}", token=MANAGEMENT_TOKEN)
+        assert ready[0] == 200
+        assert ready[1]["status"] == "completed"
+        assert ready[1]["result"]["pr_url"] == pr_url
     finally:
         process.terminate()
         try:

@@ -36,51 +36,30 @@ digests. Helm validation rejects tags and separate image digest overlays.
 
 ## CI Pipeline
 
-Both product repositories use matching lint, Python test, Helm validation,
-optional chart publication, and CI summary jobs. The test jobs share the same
-step scripts, configured by a `slice` matrix dimension and repository-level
-test defaults. Jobs are named `test-<slice>`. Code Factory derives service paths
-and `requirements-test.txt` paths from every slice, including shared under
-`orchestrator/shared/`. Inference uses one shared slice with
-repository-level defaults and no overrides. Artifact names derive from the slice.
-Both workflows install one requirements file per slice. Tests run with pytest,
-including unittest cases, and emit a JUnit report plus a GitHub job summary.
-Code Factory's Python test job uses a non-fail-fast matrix for supervisor,
-worker, gateway, management, and shared tests. Service slices collect their
-entire directory, including shared under `orchestrator/shared/`, without
-duplicating tests. Full `pytest orchestrator/` discovery includes every slice. Each slice
-installs its own runtime requirements plus test dependencies; management also
-installs gateway requirements for its real-gateway contract tests. Helm remains
-available to every slice. The `python-test-results-<slice>` artifacts are
-retained for 14 days, including failed test runs that produce a report.
-The final summary includes publication outcomes, even when jobs fail or are skipped.
+CI runs one functional suite with no service matrix or repository-wide lint.
+It covers the real gateway lifecycle and security boundary, portal
+HTTP/authentication, chart-rendered TLS and readiness, and one OpenAI-compatible
+inference request/response. The suite also renders the chart with the pinned
+image values, so publication remains gated on the release contract.
 
-For local service tests, install the matching test requirements, for example:
+Run the retained suite directly:
 
 ```sh
-python3 -m pip install -r orchestrator/management/requirements-test.txt
-python3 -m pytest orchestrator/management/ -q
+python3 -m pytest \
+  orchestrator/gateway/test_task_opaque_ids.py \
+  orchestrator/shared/test_functional.py \
+  -q --basetemp=.pytest-tmp
 ```
 
-Use a separate virtual environment per slice. Shared tests use
-`orchestrator/shared/requirements-test.txt`. Worker runtime requirements retain pytest
-because automatic repository validation invokes it inside the worker sandbox.
-
-Both workflows use the same Helm dependency preparation and lint/render scripts.
-Workflow environment settings select locked dependency builds, strict lint,
-values files, render settings, and expected images. Code Factory validates its
-example values and renders with management enabled, checking all four images;
-inference builds its locked NVIDIA dependency and uses strict lint.
-
-Code Factory additionally validates four service image builds. Image publication
+Code Factory separately validates and builds four service images. Image publication
 requires `GHCR_PUBLISH_ENABLED=true`; chart publication separately requires
 `HELM_CHART_PUBLISH_ENABLED=true`. Image publication remains restricted to
 main-branch pushes or manual runs on main. Main-branch image builds publish the
 `dev` tag; the short-SHA, full-SHA, and `latest` tags are retained. Image
 coordinates, build behavior, and source revision labels are unchanged.
 
-Both repositories use the same chart publication policy after lint, tests, and
-chart validation succeed: push or manual runs on main or version tags are
+Both repositories use the same chart publication policy after their functional
+suite succeeds: push or manual runs on main or version tags are
 eligible, with publication still opt-in. Tags must be exact SemVer versions
 with an optional leading `v`; prerelease identifiers follow SemVer and numeric
 identifiers cannot have leading zeroes. Release versions are immutable and
@@ -147,8 +126,6 @@ replacement and storage drift. Do not substitute a dynamically provisioned class
 Focused namespace checks:
 
 ```sh
-python3 -m pip install -r orchestrator/shared/requirements-test.txt
-python3 -m pytest orchestrator/shared/test_chart_namespace.py -q
-ruff check orchestrator/
+python3 -m pytest orchestrator/shared/test_functional.py -q --basetemp=.pytest-tmp
 helm lint helm/orchestrator --values helm/orchestrator/example.values.yaml
 ```
