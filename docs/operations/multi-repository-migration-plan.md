@@ -2,7 +2,7 @@
 
 **Status:** Historical/superseded migration proposal, 2026-10-23. Documentation
 only, not approval to execute. Superseded task-credential assumptions below are
-retained only where needed to describe compatibility risk; gateway-owned v3
+retained only where needed to describe compatibility risk; gateway-owned v7
 source now uses RS256 task capabilities and an external task-capability SecretRef.
 
 **Execution scope clarification (2026-10-23):** The current K3s node is

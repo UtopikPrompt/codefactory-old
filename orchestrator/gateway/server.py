@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import agent_config
+import github_webhook
 from github_auth import (
     AppUnavailable,
     AuthenticationError,
@@ -25,14 +26,12 @@ from github_auth import (
     GitHubAuth,
 )
 from prometheus_client import Counter, Gauge, Histogram, generate_latest
+from ready_reconciliation import ReadyReconciliationError
 from security import (
     CredentialError,
 )
 from security import (
     identity as _security_identity,
-)
-from security import (
-    is_external_workflow_payload as _security_is_external_workflow_payload,
 )
 from security import (
     reject_credentials as _security_reject_credentials,
@@ -105,6 +104,10 @@ def _task_db():
         raise
 
 
+def _github_project_id():
+    return os.environ.get("GITHUB_PROJECT_ID", "")
+
+
 def _github(method, path, body=None, *, token):
     request = urllib.request.Request(
         "https://api.github.com" + path, method=method,
@@ -117,10 +120,6 @@ def _github(method, path, body=None, *, token):
         if len(raw) > 1048576:
             raise ValueError("github-response-too-large")
         return json.loads(raw) if raw else None
-
-
-def _is_external_workflow_payload(payload):
-    return _security_is_external_workflow_payload(payload)
 
 
 def _validate_assigned_task_id(task_id):
@@ -195,7 +194,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _metric_path(self):
         path = urlsplit(self.path).path
-        if path in ("/", "/healthz", "/metrics", "/api/v1/tasks/spawn"):
+        if path in ("/", "/healthz", "/metrics", "/api/v1/projects/ready/reconcile",
+                    github_webhook.WEBHOOK_PATH):
             return path
         return "/api/v1/tasks/:id" if path.startswith("/api/v1/tasks/") else "other"
 
@@ -208,16 +208,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         self.actions_repo = None
+        self.authorization_kind = None
         if "X-Repository-Token" in self.headers or not self._transport_allowed():
             return False
         path = urlsplit(self.path).path
         authorization = self.headers.get("Authorization", "")
-        if authorization.startswith("Bearer ") and (path == "/api/v1/tasks/spawn" or path.endswith("/retry")):
+        if authorization.startswith("Bearer ") and (
+                path.endswith("/retry") or path == "/api/v1/projects/ready/reconcile"):
             self.actions_repo = _github_app().authenticate(authorization[7:])
+            self.authorization_kind = "github-actions"
             return True
         management_token = os.environ.get("MANAGEMENT_SERVICE_TOKEN", "")
-        return bool(management_token) and hmac.compare_digest(
+        authorized = bool(management_token) and hmac.compare_digest(
             authorization.encode(), ("token " + management_token).encode())
+        if authorized:
+            self.authorization_kind = "management"
+        return authorized
 
     def _lookup(self, db):
         return self._task_api().lookup(db)
@@ -288,13 +294,6 @@ class Handler(BaseHTTPRequestHandler):
                 db.close()
             return
 
-        if urlsplit(path).path == "/api/v1/modules":
-            if not self._authorized():
-                self._json(401, {"error": "unauthorized"})
-                return
-            self._task_api().list_modules()
-            return
-
         if urlsplit(path).path == "/api/v1/audit":
             if not self._authorized():
                 self._json(401, {"error": "unauthorized"})
@@ -313,6 +312,10 @@ class Handler(BaseHTTPRequestHandler):
         if (urlsplit(path).path.startswith("/api/v1/supervisor/tasks/")
                 and urlsplit(path).path.endswith("/state")):
             self._task_api().broker_state()
+            return
+
+        if urlsplit(path).path == "/api/v1/supervisor/cancellations":
+            self._task_api().pending_cancellations()
             return
 
         if path.startswith("/api/v1/tasks/"):
@@ -342,17 +345,20 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_post(self):
         path = urlsplit(self.path).path
         management_endpoint = (
-            path == "/api/v1/issues/snapshot"
-            or path == "/api/v1/modules/register"
-            or (path.startswith("/api/v1/tasks/")
-                and path.endswith(("/preflight", "/quality", "/feedback")))
+            path.startswith("/api/v1/tasks/") and path.endswith("/preflight")
         )
-        task_callback = (path.startswith("/api/v1/tasks/") and path != "/api/v1/tasks/spawn"
-                 and not path.endswith("/retry") and not management_endpoint)
+        task_callback = bool(re.fullmatch(
+            r"/api/v1/tasks/[0-9a-f]{32}(?:/broker)?", path)) and not management_endpoint
         supervisor_endpoint = path.startswith("/api/v1/supervisor/tasks/")
         try:
             if "X-Repository-Token" in self.headers:
                 self._json(400, {"error": "repository-token-header-unsupported"})
+                return
+            if path == github_webhook.WEBHOOK_PATH:
+                if self.path != github_webhook.WEBHOOK_PATH:
+                    self._json(404, {"error": "not-found"})
+                    return
+                self._handle_github_webhook()
                 return
             if management_endpoint and not self._authorized():
                 self._json(401, {"error": "unauthorized"})
@@ -372,8 +378,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._task_api().reserve(payload)
             elif path == "/api/v1/supervisor/tasks/seal":
                 self._task_api().seal(payload)
+            elif path == "/api/v1/supervisor/tasks/jobstart":
+                self._task_api().jobstart(payload)
             elif path == "/api/v1/supervisor/tasks/joback":
                 self._task_api().joback(payload)
+            elif path == "/api/v1/supervisor/cancellations/result":
+                self._task_api().record_cancellation_result(payload)
+            elif re.fullmatch(r"/api/v1/supervisor/tasks/[0-9a-f]{32}/publish", path):
+                self._task_api().authorize_publication(payload)
             elif path.endswith("/transition") and supervisor_endpoint:
                 self._task_api().broker_transition(payload)
             elif path.endswith("/broker") and supervisor_endpoint:
@@ -394,21 +406,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, agent_config.apply(db, payload["draft"], payload["actor"]))
                 finally:
                     db.close()
-            elif path == "/api/v1/issues/snapshot":
-                self._task_api().issue_snapshot(payload)
-            elif path == "/api/v1/modules/register":
-                self._task_api().register_module(payload)
-            elif path.endswith(("/preflight", "/quality")):
+            elif path == "/api/v1/projects/ready/reconcile":
+                if payload:
+                    raise ValueError("invalid-ready-reconciliation-request")
+                self._task_api().reconcile_ready_project()
+            elif path.endswith("/preflight"):
                 self._task_api().gate_verdict(payload)
-            elif path.endswith("/feedback"):
-                self._task_api().feedback_record(payload)
-            elif urlsplit(self.path).path == "/api/v1/tasks/spawn":
-                self._spawn(payload)
+            elif path.endswith("/quality") and supervisor_endpoint:
+                self._task_api().supervisor_quality_verdict(payload)
             elif urlsplit(self.path).path.startswith("/api/v1/supervisor/tasks/"):
                 self._supervisor_result(payload)
             elif urlsplit(self.path).path.endswith("/retry") and self.path.startswith("/api/v1/tasks/"):
                 self._retry(payload)
-            elif self.path.startswith("/api/v1/tasks/"):
+            elif re.fullmatch(r"/api/v1/tasks/[0-9a-f]{32}", path):
                 self._result(payload)
             else:
                 self._json(404, {"error": "not-found"})
@@ -422,6 +432,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(409, {"error": "config-version-conflict"})
         except agent_config.ConfigUnavailable:
             self._json(503, {"error": "agent-config-unavailable"})
+        except ReadyReconciliationError:
+            self._json(503, {"error": "ready-reconciliation-unavailable"})
         except PermissionError:
             self._json(403, {"error": "repository-mismatch"})
         except CredentialError as error:
@@ -431,11 +443,39 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, UnicodeDecodeError):
             self._json(400, {"error": "invalid-task-or-result"})
 
+    def _handle_github_webhook(self):
+        if not self._transport_allowed():
+            self._json(403, {"error": "webhook-transport-not-allowed"})
+            return
+        secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+        if not secret:
+            self._json(404, {"error": "not-found"})
+            return
+        try:
+            raw_body = github_webhook.read_body(self.headers, self.rfile)
+            delivery = github_webhook.verify_request(self.headers, raw_body, secret)
+        except github_webhook.InvalidWebhook as error:
+            self._json(400, {"error": str(error)})
+            return
+
+        try:
+            result = self._task_api().reconcile_github_webhook(delivery)
+        except Exception as error:  # noqa: BLE001
+            logger.error("github_webhook_reconciliation_failed error_type=%s",
+                         type(error).__name__)
+            self._json(503, {"error": "webhook-reconciliation-unavailable"})
+            return
+        if result == "conflict":
+            self._json(409, {"error": "webhook-delivery-conflict"})
+        elif result == "duplicate":
+            self._json(202, {"status": "duplicate"})
+        elif result == "processing":
+            self._json(503, {"error": "webhook-delivery-processing"})
+        else:
+            self._json(202, {"status": "accepted"})
+
     def _retry(self, payload):
         return self._task_api().retry(payload)
-
-    def _spawn(self, payload, retry_of=None, retry_key=None):
-        return self._task_api().spawn(payload, retry_of, retry_key)
 
     def _result(self, payload):
         return self._task_api().result(payload)
@@ -458,7 +498,45 @@ def _create_server():
     return ThreadingHTTPServer((address, 8000), Handler)
 
 
+def _start_ready_project_poller():
+    settings = os.environ
+    project_config = (
+        settings.get("GITHUB_PROJECT_ID", ""),
+        settings.get("GITHUB_PROJECT_STATUS_FIELD_ID", ""),
+        settings.get("GITHUB_PROJECTS_TOKEN", ""),
+    )
+    if not any(project_config):
+        return None
+    if not all(project_config):
+        logger.warning("ready-project-poller-disabled configuration-incomplete")
+        return None
+    try:
+        interval = int(settings.get("GITHUB_PROJECTS_POLL_INTERVAL_SECONDS", "60"))
+    except ValueError:
+        raise ValueError("ready-project-poll-interval-invalid") from None
+    if not 5 <= interval <= 3600:
+        raise ValueError("ready-project-poll-interval-invalid")
+
+    api = TaskAPI(None, sys.modules[__name__])
+
+    def poll_forever():
+        while True:
+            try:
+                result = api.poll_ready_project()
+                logger.info("ready_project_poll_completed status=%s seen=%s ready=%s admitted=%s removed=%s",
+                            result["status"], result["items_seen"], result["ready"],
+                            result["admitted"], result["removed"])
+            except Exception as error:  # noqa: BLE001
+                logger.error("ready_project_poll_failed error_type=%s", type(error).__name__)
+            time.sleep(interval)
+
+    poller = threading.Thread(target=poll_forever, name="ready-project-poller", daemon=True)
+    poller.start()
+    return poller
+
+
 if __name__ == "__main__":
     server = _create_server()
+    _start_ready_project_poller()
     logger.info("gateway starting in %s mode", os.environ["GATEWAY_TRANSPORT_MODE"])
     server.serve_forever()

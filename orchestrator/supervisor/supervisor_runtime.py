@@ -38,14 +38,51 @@ class SupervisorLoop:
         self.supervisor = supervisor
         self.logger = supervisor.logger
 
+    async def process_pending_cancellations(self):
+        supervisor = self.supervisor
+        try:
+            cancellations = supervisor.broker.pending_cancellations()
+        except Exception:
+            supervisor.logger.exception("could not read Ready-revocation cancellations")
+            return
+        for cancellation in cancellations:
+            task_id = cancellation.get("task_id")
+            attempt = cancellation.get("attempt")
+            job_name = cancellation.get("job_name")
+            outcome, error_code = "pending", "worker-not-quiescent"
+            try:
+                if supervisor._cancel_worker_job(job_name, task_id, attempt):
+                    outcome, error_code = "quiescent", None
+            except Exception as error:
+                error_code = str(error).split(":", 1)[0].lower().replace("_", "-")
+                error_code = "".join(
+                    character for character in error_code
+                    if character.islower() or character.isdigit() or character == "-"
+                )[:128] or "worker-cancellation-failed"
+                outcome = "failed"
+                supervisor.logger.exception(
+                    "could not quiesce revoked task worker task=%s attempt=%s",
+                    task_id, attempt,
+                )
+            try:
+                supervisor.broker.record_cancellation_result(
+                    task_id, attempt, job_name, outcome, error_code)
+            except Exception:
+                supervisor.logger.exception(
+                    "could not record Ready-revocation cancellation task=%s attempt=%s",
+                    task_id, attempt,
+                )
+
     async def _handle_task_failure(self, task, owner, stage, error):
         supervisor = self.supervisor
         task_id = task["task_id"]
         current = supervisor.broker.state(task_id)
+        reason = str(error).split(":", 1)[0]
+        if reason == "ready-revoked":
+            await self.process_pending_cancellations()
         if (current["status"] != "running" or current["claim_owner"] != owner
                 or current["attempts"] != task["attempts"]):
             return
-        reason = str(error).split(":", 1)[0]
         edit_rejections = None
         if stage == "worker" and reason == "no-op-edit":
             try:
@@ -64,6 +101,8 @@ class SupervisorLoop:
             "candidate-edit-policy-violation", "task-config-pin-invalid", "task-catalog-hash-mismatch",
             "task-catalog-schema-invalid", "task-catalog-version-unsupported", "task-catalog-role-set-invalid",
             "task-catalog-role-invalid", "task-catalog-capability-boundary-invalid",
+            "quality-verdict-required", "quality-verdict-unverified",
+            "ready-revoked",
         }
         terminal = task["attempts"] >= supervisor.MAX_TOTAL_ATTEMPTS or reason in terminal_errors
         actor = stage if stage in ("worker", "judge") else "supervisor"
@@ -88,6 +127,7 @@ class SupervisorLoop:
 
     async def process_next_durable_task(self):
         supervisor = self.supervisor
+        await self.process_pending_cancellations()
         instance_id = supervisor.os.environ.get("SUPERVISOR_INSTANCE_ID", "supervisor")
         owner = f"{instance_id}:{uuid.uuid4()}"
         max_active_tasks = int(supervisor.os.getenv("SUPERVISOR_WORKER_PARALLELISM", "1"))
@@ -123,6 +163,7 @@ class SupervisorLoop:
                 }, requeue=True)
         finally:
             try:
+                await self.process_pending_cancellations()
                 duration = max(0.0, time.monotonic() - started_at)
                 task_role = task["role"] if task["role"] in ("coder", "doc") else "coder"
                 supervisor.AGENT_TASK_ATTEMPT_DURATION.labels(role=task_role).observe(duration)

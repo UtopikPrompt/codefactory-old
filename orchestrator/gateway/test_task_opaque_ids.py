@@ -51,6 +51,9 @@ def _gateway_environment(tmp_path):
         "judge_model": "judge-model",
         "coder_native_download": False,
         "judge_native_download": False,
+        "threshold": 0.8,
+        "judge_review_margin": 0.1,
+        "max_total_attempts": 8,
         "prompts": {"worker": "", "planner": "", "judge": ""},
     })
     environment = os.environ.copy()
@@ -80,10 +83,11 @@ def _gateway_environment(tmp_path):
         "GITHUB_APP_PRIVATE_KEY_FILE": str(tmp_path / "unused-private-key.pem"),
         "GITHUB_OIDC_AUDIENCE": "https://gateway.test/tasks",
         "GITHUB_REPOSITORY_POLICIES": "[]",
+        "GITHUB_PROJECT_ID": "PVT_fixture",
         "GITHUB_WORKFLOW_POLICY": json.dumps({
             "ref": "refs/heads/main",
             "workflow": ".github/workflows/drain.yaml",
-            "events": ["issues"],
+            "events": ["workflow_dispatch"],
         }),
         "MANAGEMENT_SERVICE_TOKEN": MANAGEMENT_TOKEN,
         "TASK_SIGNING_PUBLIC_KEY_FILE": str(public_path),
@@ -119,6 +123,11 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
     try:
         _wait_until_ready(process)
         assert _request("GET", "/api/v1/tasks", token=MANAGEMENT_TOKEN)[0] == 200
+        reconcile = _request(
+            "POST", "/api/v1/projects/ready/reconcile", {}, token=MANAGEMENT_TOKEN
+        )
+        assert reconcile == (
+            503, {"error": "ready-reconciliation-unavailable"})
 
         task_id = uuid.uuid4().hex
         now = int(time.time())
@@ -169,27 +178,36 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
                     for stored_id, repo, issue in rows
                 ],
             )
+            database.execute(
+                "INSERT INTO ready_project_polls(project_id,generation) VALUES(?,1)",
+                ("PVT_fixture",),
+            )
+            database.execute("""INSERT INTO ready_project_items(
+                project_item_id,project_id,repo,issue,readiness,snapshot_digest,snapshot_json,
+                poll_generation,task_id,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+                "PVTI_fixture", "PVT_fixture", "org/repo", 2, "ready",
+                "sha256:" + "a" * 64, "{}", 1, task_id, time.time(), time.time(),
+            ))
 
-        spawn = {
-            "repo": "org/other",
-            "issue_number": 7,
-            "task_id": "caller-selected-id",
-        }
         assert _request(
-            "POST", "/api/v1/tasks/spawn", spawn, token=MANAGEMENT_TOKEN
-        )[0] == 400
-        nested_spawn = {
-            "name": "drain",
-            "ref": "refs/heads/main",
-            "payload": {
-                "repo": "org/other",
-                "issue_number": 8,
-                "task_id": "caller-selected-nested-id",
-            },
-        }
+            "POST", "/api/v1/tasks/spawn", {}, token=MANAGEMENT_TOKEN
+        )[0] == 404
         assert _request(
-            "POST", "/api/v1/tasks/spawn", nested_spawn, token=MANAGEMENT_TOKEN
-        )[0] == 400
+            "POST", f"/api/v1/tasks/{uuid.uuid4().hex}/feedback",
+            {"provider_event_id": "comment-1", "kind": "comment",
+             "disposition": "in_scope", "summary": "change this"},
+            token=MANAGEMENT_TOKEN,
+        )[0] == 404
+        assert _request(
+            "GET", "/api/v1/modules", token=MANAGEMENT_TOKEN
+        )[0] == 404
+        assert _request(
+            "POST", "/api/v1/modules/register",
+            {"name": "shadow", "api_version": "1", "status": "active",
+             "config_digest": "sha256:" + "a" * 64, "owner": "operator"},
+            token=MANAGEMENT_TOKEN,
+        )[0] == 404
         with sqlite3.connect(environment["TASK_DB_PATH"]) as database:
             assert database.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
 
@@ -255,6 +273,42 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
             "jti": uuid.uuid4().hex,
             "purpose": "supervisor-broker",
         }, private_path.read_bytes(), algorithm="RS256")
+        publish_broker = {
+            "owner": owner,
+            "attempt": 1,
+            "purpose": "publish",
+        }
+        assert _request(
+            "POST", f"/api/v1/supervisor/tasks/{task_id}/broker",
+            publish_broker, task_token=broker_token,
+        )[0] == 409
+        with sqlite3.connect(environment["TASK_DB_PATH"]) as database:
+            config_hash = database.execute(
+                "SELECT config_hash FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+        patch_digest = "sha256:" + hashlib.sha256(result["patch"].encode()).hexdigest()
+        validation_digest = "sha256:" + hashlib.sha256(
+            json.dumps(result["validation"], sort_keys=True).encode()).hexdigest()
+        quality = {
+            "owner": owner,
+            "attempt": 1,
+            "verdict": "PASS",
+            "revision_digest": patch_digest,
+            "policy_version": config_hash,
+            "score": 0.9,
+            "review_topics": ["correctness"],
+            "evidence": [
+                "worker-validation:passed",
+                "patch-digest:" + patch_digest,
+                "validation-digest:" + validation_digest,
+                "judge-score:0.900000",
+                "quality-threshold:0.800000",
+            ],
+        }
+        assert _request(
+            "POST", f"/api/v1/supervisor/tasks/{task_id}/quality",
+            quality, task_token=broker_token,
+        )[0] == 202
         pr_url = "https://github.com/org/repo/pull/42"
         transition = {
             "owner": owner,
@@ -280,6 +334,9 @@ def test_gateway_uses_only_exact_opaque_task_ids(tmp_path):
         assert ready[0] == 200
         assert ready[1]["status"] == "completed"
         assert ready[1]["result"]["pr_url"] == pr_url
+        assert any(
+            gate["gate"] == "quality" and gate["verdict"] == "PASS"
+            for gate in ready[1]["gate_verdicts"])
     finally:
         process.terminate()
         try:

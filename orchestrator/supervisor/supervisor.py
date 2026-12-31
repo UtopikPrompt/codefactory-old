@@ -28,12 +28,14 @@ from prometheus_client import (
     generate_latest,
 )
 from supervisor_runtime import SupervisorLoop as _SupervisorRuntime
+from task_runtime import cancel_worker_jobs as _runtime_cancel_worker_jobs
 from task_runtime import (
     dispatch_task as _runtime_dispatch_task,
 )
 from task_runtime import (
     load_pinned_catalog as _runtime_load_pinned_catalog,
 )
+from task_runtime import worker_job_name as _worker_job_name
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,13 +78,23 @@ def _k8s_request(method: str, path: str, body: dict | None = None):
         with urllib.request.urlopen(request, context=context, timeout=20) as response:
             return json.loads(response.read() or b"{}")
     except urllib.error.HTTPError as error:
+        if error.code == 404 and method == "DELETE":
+            return None
         if error.code == 409 and method == "POST":
             return None
         raise RuntimeError(f"kubernetes-api-http-{error.code}") from None
 
 
 def _dispatch_task(task, runtime):
-    return _runtime_dispatch_task(task, runtime, _k8s_request)
+    expected_name = _worker_job_name(task)
+    dispatched_name = _runtime_dispatch_task(task, runtime, _k8s_request)
+    if dispatched_name != expected_name:
+        raise RuntimeError("worker-job-name-mismatch")
+    return dispatched_name
+
+
+def _cancel_worker_job(job_name, task_id, attempt):
+    return _runtime_cancel_worker_jobs(task_id, attempt, job_name, _k8s_request)
 
 
 def _github_request(method: str, repo: str, path: str, body: dict | None = None, *, token):
@@ -115,14 +127,16 @@ def _verified_candidate_patch(task, candidate):
     return _candidate_workflow.verified_candidate_patch(task, candidate, _task_github(task))
 
 
-def _task_github(task, runtime=None):
+def _task_github(task, runtime=None, purpose="read"):
     try:
         payload = task["payload"]
     except (KeyError, IndexError):
         raise RuntimeError("task-authentication-unsupported") from None
     if json.loads(payload).get("repository_auth") != "github-app":
         raise RuntimeError("task-authentication-unsupported")
-    return _candidate_workflow.AppGitHub(task, runtime, _github_request, urllib.request.build_opener(RejectRedirect()))
+    return _candidate_workflow.AppGitHub(
+        task, runtime, _github_request,
+        urllib.request.build_opener(RejectRedirect()), purpose=purpose)
 
 
 async def _judge_candidate(task, candidate, runtime=None):
@@ -134,7 +148,8 @@ async def _plan_task(task, catalog, runtime=None):
 
 
 def _publish_candidate(task, candidate, runtime=None):
-    return _candidate_workflow.publish_candidate(task, candidate, runtime, _task_github(task, runtime))
+    return _candidate_workflow.publish_candidate(
+        task, candidate, runtime, _task_github(task, runtime, purpose="publish"))
 
 
 def _complete_via_gateway(task_id: str, status: str, runtime=None, **details):

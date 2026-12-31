@@ -76,14 +76,6 @@ def identity(payload):
     return repo, issue
 
 
-def is_external_workflow_payload(payload):
-    """True when payload appears to originate from the external drain workflow."""
-    if not isinstance(payload, dict) or "worker_id" in payload:
-        return False
-    nested = payload.get("payload")
-    return "name" in payload and "ref" in payload and isinstance(nested, dict) and "issue_number" in nested
-
-
 def validate_assigned_task_id(task_id):
     if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_id):
         raise ValueError("invalid-assigned-task-id")

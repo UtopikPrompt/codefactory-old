@@ -10,11 +10,35 @@ export interface Task {
     config_version?: string | null
     config_hash?: string | null
     pr_url?: string | null
+    plan?: string | null
+    plan_digest?: string | null
+    source_revision?: {
+        source_revision_id: string
+        revision: number
+        snapshot_digest: string
+    } | null
+    plan_set_revision_id?: string | null
+    plan_set_digest?: string | null
+    plan_set_current?: boolean
+    gate_verdicts?: GateVerdict[]
+    ready_reconciliation?: {
+        project_id: string
+        project_item_id: string
+        readiness: 'ready' | 'not-ready' | 'removed'
+        snapshot_digest: string
+        updated_at: number
+    } | null
+    cancellation_requests?: {
+        attempt: number
+        status: 'pending' | 'completed'
+        outcome: 'quiescent' | null
+        updated_at: number
+    }[]
     events?: OperationalEvent[] | null
     coordination?: {
         plan_recorded: boolean
         judge_score: number | null
-        latest_feedback: {
+        retry_guidance: {
             stage: 'supervisor' | 'worker' | 'judge'
             attempt: number
             review_topics: string[]
@@ -27,6 +51,21 @@ export interface Task {
         error: string | null
         report_failed: boolean
     }
+}
+export interface GateVerdict {
+    gate: 'preflight' | 'quality'
+    verdict: 'ACCEPT' | 'PASS' | 'REVISE' | 'BLOCK'
+    revision_digest: string
+    patch_digest: string | null
+    plan_set_revision_id?: string | null
+    source_revision_id?: string | null
+    evaluator: string
+    policy_version: string
+    contract_version: 0 | 1
+    rationale: string | null
+    findings: string[]
+    evidence: string[]
+    created_at: number
 }
 export interface EditRejection {
     stage: 'worker-edit-filter'
@@ -48,9 +87,9 @@ export type FailureDetails = (
 export interface OperationalEvent {
     timestamp: number
     attempt: number
-    actor: 'supervisor' | 'worker' | 'judge'
+    actor: 'supervisor' | 'worker' | 'judge' | 'github-projects-reader'
     action: 'claim' | 'plan' | 'dispatch' | 'candidate' | 'review' | 'publish' | 'task'
-    outcome: 'started' | 'recorded' | 'reused' | 'dispatched' | 'returned' | 'failed' | 'accepted' | 'rejected' | 'retrying' | 'completed'
+    outcome: 'started' | 'recorded' | 'reused' | 'dispatched' | 'returned' | 'failed' | 'accepted' | 'rejected' | 'retrying' | 'completed' | 'cancelled'
     reason: string | null
     validation_status: 'passed' | 'failed' | 'not-run' | null
     score: number | null

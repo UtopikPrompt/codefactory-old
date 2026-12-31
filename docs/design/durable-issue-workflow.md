@@ -1,8 +1,9 @@
 # Durable Issue Workflow
 
-**Status:** **CURRENT source:** GitHub Actions issue intake,
-gateway-owned SQLite v3, and supervisor-signed RS256 task capabilities are
-source-visible. They are not evidence of a live or released deployment.
+**Status:** **CURRENT source:** GitHub Actions manual Ready reconciliation/retry,
+read-only GitHub Projects GraphQL polling, gateway-owned SQLite v7, and
+supervisor-signed RS256 task capabilities are source-visible. They are not
+evidence of a live or released deployment.
 **TARGET/UNKNOWN:** the provider-neutral bidirectional event adapter and PR
 callback service described below are not implemented.
 
@@ -11,36 +12,60 @@ architecture. It does not claim live runtime acceptance. The implementation
 update plan and open decisions are in
 [durable-issue-workflow-plan.md](durable-issue-workflow-plan.md).
 
-## Current Implemented GitHub Workflow
+## Current GitHub Workflow
 
-The current path is **GitHub Actions OIDC issue intake → task database →
-resident LangGraph execution → GitHub branch/PR and configured reviewer
-request**:
+The current source path is **GitHub Actions OIDC Ready reconciliation →
+GitHub Projects GraphQL read → durable task admission → resident LangGraph
+execution → GitHub branch/PR and configured reviewer request**:
 
-1. [The drain workflow](../../.github/workflows/drain.yaml) runs for issue
-   `opened`, `reopened`, and `assigned` events and excludes pull requests. It
-   skips issue intake only when an issue has a label whose name is exactly
-   lowercase `done`. It obtains a GitHub Actions OIDC identity and submits
-   issue/repository identity to the task API; this is not a provider-neutral
-   event interface.
-2. Gateway validation reads the issue from GitHub and assigns role `doc` when
+1. [The drain workflow](../../.github/workflows/drain.yaml) is manually
+   dispatched with either `reconcile_ready` or `retry`. Issue `opened`,
+   `reopened`, and `assigned` events no longer create tasks. A recurring poll
+   also runs in the gateway when Project settings and a read token are
+   configured; its interval defaults to 60 seconds and is operator-configurable.
+2. Ready reconciliation reads the configured Project and single-select status
+   field through GraphQL queries only. The status field's exact `Ready` value is
+   the sole eligibility signal. Project ID, field ID, read-only token access,
+   and who may set or revoke Ready remain under Issue Manager authority. The
+   gateway does not mutate Project status.
+3. The gateway stores immutable issue/Project snapshots and the latest
+   project-item observation in SQLite v7. It admits a Ready issue through the
+   existing task store and its unique repository/issue parent-task key.
+   Duplicate polls reuse the same task; reopened or materially changed issues
+   retain a new snapshot linked to that task rather than creating another
+   parent.
+4. The supervisor claims queued tasks and runs the existing durable LangGraph
+   workflow. The graph/checkpoint supports execution resume; task records
+   remain authoritative for lifecycle and results.
+5. Gateway validation reads the issue from GitHub and assigns role `doc` when
    a label is `Documentation` (case-insensitive), otherwise `coder`. Callers
-   cannot choose the role. This label-derived role is distinct from the exact
-   `done` intake skip.
-3. The gateway records task identity, status, results, and operational events
-   in its task database. The resident supervisor claims tasks and runs the
-   durable LangGraph workflow. The graph/checkpoint supports execution resume;
-   task records remain authoritative for lifecycle and results.
-4. Successful code work is published to a deterministic branch and pull
+   cannot choose the role.
+6. Successful code work is published to a deterministic branch and pull
    request, and reviewers are requested according to configured reviewer
    policy. CodeFactory does not merge the pull request.
-5. Gateway-owned v2 terminal state is `completed` or `failed`. There is no
+7. After a successful poll observes a not-Ready, archived, or absent item it is durably recorded as
+   `not-ready`/`removed` and cannot admit a new task. Queued and running tasks
+   are failed with a `ready-revoked` event; active worker Jobs receive durable
+   deletion requests. The supervisor polls Job and task/attempt-labeled Pod
+   state and keeps cancellation pending until the Job is absent or terminating
+   with no active Pods. Retries remain blocked until then. A previously created PR URL is retained and no PR
+   update/close/merge operation is issued after revocation.
+8. The supervisor persists the plan and holds the task in `queued` until an
+   explicit Preflight `ACCEPT` matches that plan digest. No default verdict is
+   created; evaluator identity/criteria remain unconfigured, so tasks remain
+   queued until a trusted gate caller records a verdict. The supervisor Judge
+   records Quality evidence for the exact validated patch; write-token
+   issuance, publication, and completion require matching `PASS` evidence.
+   Task states remain `queued`, `running`, `completed`, or `failed`. There is no
    per-task credential lifecycle, cleanup operation, or label/comment
-   synchronization. The `Documentation` and `done` labels currently have only
-   the intake/role meanings above; there is no PR-comment or review-event
-   callback into the workflow.
+   synchronization.
+9. Human PR comment intake is not implemented. The caller-supplied feedback
+   disposition endpoint was removed because it lacked provider context and
+   participant authorization; v7 retains existing records only as redacted
+   audit references. No external feedback can start a retry or code change.
 
 Relevant current-source references: [drain workflow](../../.github/workflows/drain.yaml),
+[Ready provider and reconciliation](../../orchestrator/gateway/ready_reconciliation.py),
 [role validation](../../orchestrator/gateway/security.py),
 [task lifecycle](../../orchestrator/gateway/task_store.py),
 [task API](../../orchestrator/gateway/task_api.py), and
@@ -101,14 +126,18 @@ implementing the provider-neutral adapter or retiring the current intake:
   CodeHost operations.
 - Safe retirement of GitHub Actions issue intake, including the cutover and
   prevention of duplicate or missed tasks.
-- Label policy for role selection, filtering, and lifecycle semantics. Current
-  behavior is limited to the `Documentation` role and exact lowercase `done`
-  intake skip described above.
+- Label policy for role selection and lifecycle semantics. Current behavior
+  assigns the `doc` role for the case-insensitive `Documentation` label; labels
+  do not determine Ready eligibility.
 
-The previous GitHub Project `Ready` intake, Project reconciliation, `In
-Progress` projection, and parent rollup proposal is out of this target scope.
-It is not implemented or part of the provider-neutral event flow; pursue it
-only if separately requested.
+GitHub Project `Ready` reconciliation is a separate GitHub-specific source
+path, not the provider-neutral EventProvider adapter described here. Polling
+means upstream revocation is observed only on the configured interval; the
+current default is 60 seconds. Live Project credentials/configuration, automatic Judge handling for material
+edits, `In Progress` projection, and parent rollup remain outside this
+implementation slice. The issue body is retained exactly, including embedded
+attachment links, but separately attached asset bytes and Project-provided
+Ready actor/transition timestamp are not available in the current snapshot.
 
 This document records workflow scope only. Editing it does not change source,
 GitHub configuration, deployment, or runtime behavior.

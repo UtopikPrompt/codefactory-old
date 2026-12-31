@@ -60,7 +60,10 @@ jobs:
         run: >-
           pytest
           orchestrator/gateway/test_task_opaque_ids.py
+          orchestrator/gateway/test_ready_reconciliation.py
+          orchestrator/gateway/test_github_webhook.py
           orchestrator/shared/test_functional.py
+          orchestrator/supervisor/test_worker_cancellation.py
           -q --basetemp=.pytest-tmp
 
   publish-chart:

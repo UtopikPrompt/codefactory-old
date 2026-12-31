@@ -38,7 +38,8 @@ COPY --from=build /usr/local/lib/python3.12/site-packages /usr/local/lib/python3
 COPY --from=build /usr/local/bin /usr/local/bin
 
 # Gateway source.
-COPY server.py security.py task_store.py task_api.py task_signing.py github_auth.py agent_config.py /app/
+COPY server.py security.py task_store.py task_api.py task_signing.py github_auth.py agent_config.py \
+     github_webhook.py ready_reconciliation.py /app/
 
 # Working directory for HTTP listeners and prometheus /metrics.
 RUN mkdir -p /data/listeners /data/tasks && \

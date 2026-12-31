@@ -25,18 +25,17 @@ management authentication as task details.
 - **Judge → supervisor:** a persisted numeric review score in `[0, 1]`, when
   present in the terminal result. No acceptance threshold or pass/fail decision
   is inferred from this number.
-- **Feedback loop:** latest saved feedback source, attempt number and
-  allowlisted review topics (tests, correctness, security, scope,
-  patch-integrity). This is not a transcript or confirmation that the next
-  worker consumed it.
+- **Retry guidance:** latest closed-vocabulary failure source, attempt number,
+  and allowlisted review topics (tests, correctness, security, scope,
+  patch-integrity). Human PR comment intake is not connected.
 - **Outcome:** task state and the existing Human review pull-request link.
   Completion is not human approval or merge.
 
-The gateway `/api/v1/tasks/{id}` now includes `coordination.plan_recorded`
-and `coordination.latest_feedback`, projected from existing durable `plan` and
+The gateway `/api/v1/tasks/{id}` includes `coordination.plan_recorded`
+and `coordination.retry_guidance`, projected from existing durable `plan` and
 `retry_feedback` columns. The management adapter revalidates that projection
 and adds `coordination.judge_score` from the existing result. No database
-migration, new runtime events or deployment configuration is needed.
+migration or new runtime event is needed for this projection.
 Only fixed stage/topic vocabularies, a bounded integer attempt, a boolean
 and a bounded numeric score are added to the management response. Raw plans,
 prompts, model reviews, exception payloads, patches, credentials and endpoint
@@ -48,8 +47,9 @@ records; no timestamps, durations, in-flight judge status, worker identity or
 per-attempt handoff history are fabricated. Missing/malformed telemetry is
 shown as not recorded. API errors use the existing retry state rather than
 displaying a false empty interaction history.
-Manual retries can inherit feedback from their `retry_of` task; the saved
-feedback attempt number can therefore refer to the original task.
+Manual retries can inherit diagnostic guidance from their `retry_of` task; the
+saved attempt number can therefore refer to the original task. The retired
+caller-supplied feedback endpoint is not a PR-comment integration.
 
 ## Documentation tasks
 

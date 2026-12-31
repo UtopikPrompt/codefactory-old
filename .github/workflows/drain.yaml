@@ -1,47 +1,38 @@
-name: Autonomous drain loop
+name: Ready reconciliation and task retry
 
 on:
-  issues:
-    types: [opened, reopened, assigned]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Reconcile the configured GitHub Project or retry a failed task
+        required: true
+        type: choice
+        options:
+          - reconcile_ready
+          - retry
       retry_task_id:
         description: Failed task ID to retry after resolving its failure
-        required: true
+        required: false
         type: string
 
 permissions:
   id-token: write
   contents: read
-  issues: read
 
 concurrency:
-  group: drain-${{ github.repository }}-${{ github.event.issue.number || inputs.retry_task_id }}
+  group: drain-${{ github.repository }}-${{ inputs.operation || 'dispatch' }}-${{ inputs.retry_task_id || 'none' }}
   cancel-in-progress: false
 
 jobs:
   send-to-orchestrator:
-    if: ${{ github.event.issue.pull_request == null }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check issue state
-        if: github.event_name == 'issues'
-        id: issue-state
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const { data: labels } = await github.rest.issues.listLabelsOnIssue({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            core.setOutput("skip", labels.some(label => label.name === "done") ? "true" : "false");
-
-      - name: POST task to orchestrator
-        if: steps.issue-state.outputs.skip != 'true'
+      - name: Reconcile Ready items or retry a failed task
         env:
           CODEFACTORY_URL: https://codefactory.utopiklab.com
           CODEFACTORY_OIDC_AUDIENCE: https://codefactory.utopiklab.com/tasks
+          INTAKE_OPERATION: ${{ inputs.operation }}
           RETRY_TASK_ID: ${{ inputs.retry_task_id }}
         shell: python
         run: |
@@ -58,25 +49,41 @@ jobs:
                   or parsed.query or parsed.fragment or parsed.path not in ("", "/")
                   or "\\" in url or any(ord(character) <= 32 for character in url)):
               raise SystemExit("CODEFACTORY_URL must be an HTTPS base URL without a path, query or fragment")
-          url = parsed._replace(path="/api/v1/tasks/spawn").geturl()
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
               event = json.load(event_file)
           repo = os.environ["GITHUB_REPOSITORY"]
           if event["repository"]["full_name"].lower() != repo.lower():
               raise SystemExit("Repository identity mismatch")
-          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+          operation = os.environ.get("INTAKE_OPERATION", "")
+          if operation == "retry":
               retry_task_id = os.environ.get("RETRY_TASK_ID", "")
               retry_key = os.environ["GITHUB_RUN_ID"]
               if not re.fullmatch(r"[0-9a-f]{32}", retry_task_id) or not re.fullmatch(r"[0-9]+", retry_key):
                   raise SystemExit("A valid failed task ID and workflow run ID are required")
               url = parsed._replace(path="/api/v1/tasks/" + retry_task_id + "/retry").geturl()
               payload = {"retry_key": retry_key}
+          elif operation == "reconcile_ready":
+              if os.environ.get("RETRY_TASK_ID", ""):
+                  raise SystemExit("A retry task ID is not valid for Ready reconciliation")
+              url = parsed._replace(path="/api/v1/projects/ready/reconcile").geturl()
+              payload = {}
           else:
-              payload = {"repo": repo, "issue_number": event["issue"]["number"]}
+              raise SystemExit("A supported intake operation is required")
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   raise ValueError("Intake redirect rejected")
+
+          def valid_reconciliation(result, require_current=False):
+              return (isinstance(result, dict)
+                      and (result.get("status") == "reconciled" if require_current
+                           else result.get("status") in ("reconciled", "superseded"))
+                      and isinstance(result.get("project_id"), str)
+                      and type(result.get("poll_generation")) is int
+                      and result["poll_generation"] >= 1
+                      and all(type(result.get(key)) is int and result[key] >= 0
+                              for key in ("items_seen", "unsupported", "ready", "not_ready",
+                                          "removed", "admitted", "reused")))
 
           headers = {"Content-Type": "application/json"}
           audience = os.environ.get("CODEFACTORY_OIDC_AUDIENCE", "")
@@ -113,16 +120,37 @@ jobs:
               raise SystemExit("GitHub Actions identity unavailable: token endpoint unreachable") from None
           except (KeyError, ValueError, TypeError, AttributeError):
               raise SystemExit("GitHub Actions identity unavailable: " + identity_error) from None
+          if operation == "retry":
+              reconcile_url = parsed._replace(path="/api/v1/projects/ready/reconcile").geturl()
+              reconcile_request = urllib.request.Request(
+                  reconcile_url, method="POST", data=b"{}", headers=headers)
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(reconcile_request, timeout=30) as response:
+                      raw = response.read(1048577)
+                      if response.status != 200 or len(raw) > 1048576:
+                          raise ValueError("Invalid reconciliation response")
+                      poll_result = json.loads(raw)
+                      if not valid_reconciliation(poll_result, require_current=True):
+                          raise ValueError("Invalid reconciliation acknowledgement")
+                      payload["poll_generation"] = poll_result["poll_generation"]
+              except urllib.error.HTTPError as error:
+                  raise SystemExit("Ready reconciliation failed: HTTP " + str(error.code)) from None
+              except (OSError, ValueError, TypeError, AttributeError):
+                  raise SystemExit("Ready reconciliation failed; check Project configuration and access") from None
           request = urllib.request.Request(url, method="POST", data=json.dumps(payload).encode(), headers=headers)
           try:
               with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
                   raw = response.read(1048577)
-                  if response.status != 202 or len(raw) > 1048576:
+                  expected_status = 202 if operation == "retry" else 200
+                  if response.status != expected_status or len(raw) > 1048576:
                       raise ValueError("Invalid intake response")
                   result = json.loads(raw)
-                  task_id = result.get("task_id", "")
-                  if not re.fullmatch(r"[0-9a-f]{32}", task_id) or result.get("status") not in ("queued", "running", "completed"):
-                      raise ValueError("Invalid task acknowledgement")
+                  if operation == "retry":
+                      task_id = result.get("task_id", "")
+                      if not re.fullmatch(r"[0-9a-f]{32}", task_id) or result.get("status") not in ("queued", "running", "completed"):
+                          raise ValueError("Invalid task acknowledgement")
+                  elif not valid_reconciliation(result):
+                      raise ValueError("Invalid reconciliation acknowledgement")
           except urllib.error.HTTPError as error:
               message = "Task intake failed: HTTP " + str(error.code)
               if error.code in (400, 403, 409):
@@ -136,7 +164,8 @@ jobs:
                       "repository-read-access-unverified", "repository-issue-mismatch",
                       "repository-credential-denied", "repository-validation-unavailable"},
                     409: {"retry-already-created", "retry-requires-failed-task",
-                          "retry-requires-lifecycle-sync", "issue-task-active"},
+                          "retry-requires-lifecycle-sync", "issue-task-active", "issue-not-ready",
+                          "ready-generation-changed"},
                   }[error.code]
                   if isinstance(conflict, dict):
                     reason = conflict.get("error")
@@ -152,8 +181,10 @@ jobs:
               raise SystemExit(message) from None
           except (OSError, ValueError, TypeError, AttributeError):
               raise SystemExit("Task intake failed; check transport, access and gateway task state") from None
-          print("Task accepted: " + task_id)
+          message = ("Task retry accepted: " + task_id if operation == "retry"
+                     else "Ready reconciliation completed: " + str(result["admitted"]) + " task(s) admitted")
+          print(message)
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as step_summary:
-                  step_summary.write("Task accepted: " + task_id + "\n")
+                  step_summary.write(message + "\n")

@@ -11,17 +11,18 @@ It does not approve or implement any `CF-P` proposal.
 
 | Decision | Status | Repository implementation boundary |
 | --- | --- | --- |
-| CF-D01 Intake and decomposition | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | Gateway tasks, issue snapshots, and immutable task authority exist. GitHub Projects `Ready` admission and domain-plan aggregation remain open. |
-| CF-D02 Preflight before execution | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | `preflight`/`quality` verdict records are implemented as revision-bound management-authorized records; independent evaluator policy remains open. |
-| CF-D03 Quality before publication | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | Quality verdict records bind to the exact candidate patch. Existing publication is the separate GitHub PR path. |
-| CF-D04 Human feedback returns | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | Feedback records and bounded in-scope rework markers are implemented; provider webhook callbacks and merge/close behavior remain outside scope. |
+| CF-D01 Intake and decomposition | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | Read-only GitHub Projects `Ready` reconciliation admits one durable parent task per issue. Revocation creates durable cancellation requests; the supervisor waits for Job/Pod quiescence. Project selection, polling latency, issue-change assessment, and domain-plan aggregation remain open. |
+| CF-D02 Preflight before execution | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | Worker reservation now requires `ACCEPT` for the exact immutable plan digest. Preflight evaluator identity, criteria, and authorization remain unresolved; without a verdict, tasks stay queued. |
+| CF-D03 Quality before publication | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | The supervisor Judge records PASS/REVISE evidence bound to the exact validated patch; write-token issuance, PR metadata updates, and completion require matching PASS evidence. Evaluator independence/policy remain open. |
+| CF-D04 Human feedback returns | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | No external review/comment intake exists. Caller-supplied disposition storage was removed; automatic rework remains disabled until participant authority and provider routing are resolved. |
 
 ## Core module boundaries
 
 The repository currently contains:
 
-- **Issue Gateway boundary:** GitHub Actions OIDC issue intake and provider snapshots
-  are recorded in gateway-owned SQLite v3.
+- **Issue Gateway boundary:** GitHub Actions OIDC manual Ready reconciliation
+  reads GitHub Projects with GraphQL and records project-item/issue snapshots
+  in gateway-owned SQLite v7.
 - **Agents:** resident LangGraph supervisor, bounded worker Jobs, and a judge
   candidate-review path.
 - **Model Gateway boundary:** current supervisor configuration routes inference
@@ -35,15 +36,24 @@ implementation.
 
 ## MVP records implemented in this source
 
-Gateway SQLite v3 now records:
+Gateway SQLite v7 now records:
 
-- provider issue snapshots and retained revision digests;
+- provider issue snapshots, retained revision digests, and latest Ready-item
+  reconciliation state;
 - `preflight` and `quality` verdict records bound to plan or patch digests;
-- human feedback records and an in-scope rework marker;
-- module registrations and API/configuration digests;
-- append-only audit links for task, gate, feedback, and module decisions.
+- pending Ready-revocation cancellation requests and their audit outcomes;
+- append-only audit links for task, gate, and revocation decisions, plus
+  redacted references to archived feedback/module records.
 
 These are source implementations, not evidence of live cluster readiness.
+
+Ready items enter the existing queued-task/supervisor path. The supervisor
+persists a plan, then leaves the task queued until Preflight accepts that exact
+plan digest; no verdict is synthesized when no evaluator is configured. The
+Judge records exact-patch Quality evidence before publication. Ready removal is durably observed; queued/running tasks are stopped at the
+gateway boundary and active Jobs remain pending until the supervisor confirms
+Job/Pod quiescence. The 60-second polling interval bounds detection only
+approximately; it is not an immediate provider notification.
 
 ## Proposals
 

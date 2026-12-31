@@ -18,8 +18,7 @@ Thumbs.db
 # Local caches / scratch
 *.log
 .cache/
-.pytest_cache/
-.pytest-tmp/
+.pytest*
 .ruff_cache/
 err.txt
 *.bak

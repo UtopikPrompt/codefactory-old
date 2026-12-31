@@ -12,8 +12,21 @@ githubAuth:
   workflowPolicy:
     ref: refs/heads/main
     workflow: .github/workflows/drain.yaml
-    events: [ issues, workflow_dispatch ]
+    events: [ workflow_dispatch ]
   repositories: []
+
+githubProjects:
+  projectId: ""
+  statusFieldId: ""
+  pollIntervalSeconds: 60
+
+githubWebhook:
+  enabled: false
+  ingress:
+    enabled: false
+    host: ""
+    tlsTermination: internal
+    tlsSecretName: "orchestrator-github-webhook-tls"
 
 # Supervisor (codefactory-supervisor) Deployment — the resident LangGraph loop.
 # Shared values for both the supervisor and task-acceptor resources.
@@ -136,8 +149,6 @@ management:
   enabled: false
   image: "ghcr.io/utopikprompt/codefactory-management@sha256:3ee059a9eac29571211bc2ef10c6d12d023d087b406aa853e7951246763188ed"
   imagePullPolicy: IfNotPresent
-  github:
-    clientId: ""
   authMode: admin
   admin:
     username: admin
@@ -163,6 +174,12 @@ secretRefs:
   githubAppKey:
     name: codefactory-github-app-key
     key: private-key.pem
+  githubProjectsToken:
+    name: codefactory-github-projects-token
+    key: token
+  githubWebhook:
+    name: codefactory-github-webhook
+    key: secret
   managementServiceToken:
     name: codefactory-management-service
     key: token
@@ -175,6 +192,3 @@ secretRefs:
   managementAdminPassword:
     name: codefactory-management-admin-password
     key: password
-  managementGithubClientSecret:
-    name: codefactory-management-github-client-secret
-    key: client-secret

@@ -1,34 +1,31 @@
-import base64
-import hashlib
 import json
 import os
 import re
 import secrets
-import time
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic
 
 TASK_FIELDS = ("task_id", "repo", "issue_number", "status",
                "role", "retry_of", "retry_task_id", "attempts", "config_version", "config_hash")
-REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 TASK_ID = re.compile(r"[0-9a-f]{32}")
 JOB_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9.]{0,61}[a-z0-9])?")
 DIAGNOSTIC_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,:;_()'/-]{0,499}")
 
 
-def create_app(settings=None, transport=None, signing_keys=None, github_transport=None):
+def create_app(settings=None, transport=None, signing_keys=None):
     settings = dict(os.environ if settings is None else settings)
     if {"GITHUB_AUTH_MODE", "CODEFACTORY_AUTH_MODE", "CODEFACTORY_AUTH_TOKEN", "MANAGEMENT_REPOSITORIES_FILE",
+        "MANAGEMENT_GITHUB_CLIENT_ID", "MANAGEMENT_GITHUB_CLIENT_SECRET",
         "REPO_GITHUB_PAT", "PR_GITHUB_TOKEN", "GITHUB_TOKEN"}.intersection(settings) or any(
             name.startswith(("GITHUB_AUTH_", "GITHUB_APP_", "GITHUB_OIDC_", "GITHUB_REPOSITORY_", "CODEFACTORY_AUTH_"))
-            and name != "GITHUB_REPOSITORY_POLICIES" for name in settings):
+            for name in settings):
         raise ValueError("repository-authentication-configuration-invalid")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     issuer = settings.get("MANAGEMENT_OIDC_ISSUER", "")
@@ -40,11 +37,6 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
     admin_username = settings.get("MANAGEMENT_ADMIN_USERNAME", "admin")
     admin_password = settings.get("MANAGEMENT_ADMIN_PASSWORD", "")
     basic = HTTPBasic(auto_error=False, realm="Code Factory Admin")
-    github_sessions = {}
-    github_states = {}
-    github_client = settings.get("MANAGEMENT_GITHUB_CLIENT_ID", "")
-    github_secret = settings.get("MANAGEMENT_GITHUB_CLIENT_SECRET", "")
-    callback = origin + "/auth"
     keys = signing_keys
     if keys is None and jwks_url.startswith("https://"):
         keys = jwt.PyJWKClient(jwks_url, timeout=5)
@@ -91,19 +83,6 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
 
-    def repositories():
-        try:
-            policies = json.loads(settings.get("GITHUB_REPOSITORY_POLICIES", "[]"))
-            if not isinstance(policies, list):
-                raise TypeError()
-            names = [policy["repository"] for policy in policies]
-            if any(not isinstance(repo, str) or not REPOSITORY.fullmatch(repo)
-                   or any(part in (".", "..") for part in repo.split("/")) for repo in names):
-                raise ValueError()
-            return names
-        except (ValueError, KeyError, TypeError):
-            raise HTTPException(503, "repository-policy-not-configured") from None
-
     def same_origin(request):
         if request.headers.get("origin") != origin or request.headers.get("x-management-request") != "1":
             raise HTTPException(403, "same-origin-request-required")
@@ -125,92 +104,7 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             raise HTTPException(400, "invalid-config-draft")
         return payload
 
-    def github_token(request, subject):
-        now = time.time()
-        for session_id, session in list(github_sessions.items()):
-            if session["expires"] <= now:
-                github_sessions.pop(session_id, None)
-        session = github_sessions.get(request.cookies.get("__Host-github-session", ""))
-        if not session or session["subject"] != subject:
-            raise HTTPException(401, "github-sign-in-required")
-        return session["token"]
-
-    @app.get("/management/api/github/session")
-    def github_session(request: Request, subject: Annotated[str, Depends(identity)]):
-        try:
-            github_token(request, subject)
-            connected = True
-        except HTTPException:
-            connected = False
-        return {"connected": connected, "configured": bool(github_client and github_secret)}
-
-    @app.post("/management/api/github/connect")
-    def github_connect(request: Request, subject: Annotated[str, Depends(identity)]):
-        same_origin(request)
-        if not github_client or not github_secret or not origin.startswith("https://"):
-            raise HTTPException(503, "github-login-not-configured")
-        now = time.time()
-        for state, entry in list(github_states.items()):
-            if entry["expires"] <= now:
-                github_states.pop(state, None)
-        if len(github_states) >= 1000:
-            raise HTTPException(503, "github-login-busy")
-        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        github_states[state] = {"subject": subject, "verifier": verifier, "expires": now + 300}
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        response = JSONResponse({"authorization_url": "https://github.com/login/oauth/authorize?" + urlencode({
-            "client_id": github_client, "redirect_uri": callback, "state": state,
-            "code_challenge": challenge, "code_challenge_method": "S256"})})
-        response.set_cookie("__Host-github-state", state, max_age=300, secure=True, httponly=True, samesite="lax", path="/")
-        return response
-
-    @app.get("/auth")
-    async def github_callback(request: Request, subject: Annotated[str, Depends(identity)]):
-        state = request.query_params.get("state", "")
-        entry = github_states.pop(state, None)
-        if (not entry or entry["expires"] <= time.time() or entry["subject"] != subject
-                or not secrets.compare_digest(state, request.cookies.get("__Host-github-state", ""))
-                or not request.query_params.get("code") or len(request.query_params["code"]) > 1024):
-            raise HTTPException(403, "github-login-invalid")
-        try:
-            async with httpx.AsyncClient(transport=github_transport, timeout=10, follow_redirects=False) as client:
-                result = await client.post("https://github.com/login/oauth/access_token", headers={"Accept": "application/json"},
-                                           json={"client_id": github_client, "client_secret": github_secret,
-                                                 "code": request.query_params["code"], "redirect_uri": callback,
-                                                 "code_verifier": entry["verifier"]})
-            result.raise_for_status()
-            grant = result.json()
-            token = grant["access_token"]
-            if (not isinstance(token, str) or not token.startswith("ghu_") or len(token) > 4096
-                    or any(char.isspace() for char in token) or grant.get("token_type", "").lower() != "bearer"):
-                raise ValueError()
-            expires = min(int(grant.get("expires_in", 3600)), 3600)
-            if expires <= 0:
-                raise ValueError()
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-            raise HTTPException(403, "github-login-failed") from None
-        for session_id, session in list(github_sessions.items()):
-            if session["expires"] <= time.time():
-                github_sessions.pop(session_id, None)
-        if len(github_sessions) >= 1000:
-            raise HTTPException(503, "github-login-busy")
-        github_sessions.pop(request.cookies.get("__Host-github-session", ""), None)
-        session_id = secrets.token_urlsafe(32)
-        github_sessions[session_id] = {"subject": subject, "token": token, "expires": time.time() + expires}
-        response = RedirectResponse("/#/tasks", status_code=303)
-        response.set_cookie("__Host-github-session", session_id, max_age=expires, secure=True, httponly=True, samesite="lax", path="/")
-        response.delete_cookie("__Host-github-state", secure=True, httponly=True, samesite="lax", path="/")
-        return response
-
-    @app.post("/management/api/github/disconnect")
-    def github_disconnect(request: Request, subject: Annotated[str, Depends(identity)]):
-        same_origin(request)
-        github_sessions.pop(request.cookies.get("__Host-github-session", ""), None)
-        response = JSONResponse({"connected": False})
-        response.delete_cookie("__Host-github-session", secure=True, httponly=True, samesite="lax", path="/")
-        return response
-
-    async def gateway(method, path, *, params=None, payload=None, user_token=None):
+    async def gateway(method, path, *, params=None, payload=None):
         base = settings.get("MANAGEMENT_GATEWAY_URL", "")
         token = settings.get("MANAGEMENT_SERVICE_TOKEN", "")
         parsed = urlsplit(base)
@@ -219,14 +113,12 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
                 or (parsed.scheme != "https" and not (parsed.scheme == "http" and local))):
             raise HTTPException(503, "gateway-not-configured")
         headers = {"Authorization": "token " + token}
-        if user_token:
-            headers["X-GitHub-User-Token"] = user_token
         try:
             async with httpx.AsyncClient(transport=transport, timeout=35, follow_redirects=False) as client:
                 response = await client.request(method, base.rstrip("/") + path, params=params,
                                                 json=payload, headers=headers)
             if response.status_code not in (200, 202):
-                status = response.status_code if response.status_code in (400, 403, 404, 409) else 502
+                status = response.status_code if response.status_code in (400, 403, 404, 409, 503) else 502
                 raise HTTPException(status, "gateway-request-rejected" if status != 502 else "gateway-unavailable")
             return response.status_code, response.json()
         except (httpx.HTTPError, ValueError):
@@ -242,6 +134,143 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
                 raise HTTPException(502, "gateway-task-id-invalid")
         if "role" in summary and summary["role"] not in ("coder", "doc"):
             summary["role"] = None
+        plan = task.get("plan")
+        plan_digest = task.get("plan_digest")
+        if (isinstance(plan, str) and len(plan) <= 8000
+                and isinstance(plan_digest, str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", plan_digest)):
+            summary["plan"], summary["plan_digest"] = plan, plan_digest
+        else:
+            summary["plan"], summary["plan_digest"] = None, None
+        gate_summaries = []
+        gate_verdicts = task.get("gate_verdicts")
+        if isinstance(gate_verdicts, list):
+            for gate in gate_verdicts[:16]:
+                if (not isinstance(gate, dict)
+                        or gate.get("gate") not in ("preflight", "quality")
+                        or gate.get("verdict") not in (
+                            ("ACCEPT", "REVISE", "BLOCK") if gate.get("gate") == "preflight"
+                            else ("PASS", "REVISE", "BLOCK"))
+                        or not isinstance(gate.get("revision_digest"), str)
+                        or not re.fullmatch(r"sha256:[a-f0-9]{64}", gate["revision_digest"])
+                        or (gate.get("patch_digest") is not None
+                            and (not isinstance(gate["patch_digest"], str)
+                                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", gate["patch_digest"])))
+                        or not isinstance(gate.get("evaluator"), str)
+                        or not isinstance(gate.get("policy_version"), str)
+                        or not re.fullmatch(r"[A-Za-z0-9._:@/-]{1,128}", gate["evaluator"])
+                        or not re.fullmatch(r"[A-Za-z0-9._:+/-]{1,128}", gate["policy_version"])
+                        or type(gate.get("contract_version")) is not int
+                        or gate["contract_version"] not in (0, 1)
+                        or (gate.get("plan_set_revision_id") is not None
+                            and (not isinstance(gate["plan_set_revision_id"], str)
+                                 or not re.fullmatch(r"ps-[a-f0-9]{64}",
+                                                     gate["plan_set_revision_id"])))
+                        or (gate.get("source_revision_id") is not None
+                            and (not isinstance(gate["source_revision_id"], str)
+                                 or not re.fullmatch(r"src-[a-f0-9]{64}",
+                                                     gate["source_revision_id"])))
+                        or type(gate.get("created_at")) not in (int, float)):
+                    continue
+                try:
+                    findings = json.loads(gate.get("findings_json", "[]"))
+                    evidence = json.loads(gate.get("evidence_json", "[]"))
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(findings, list) or not isinstance(evidence, list):
+                    continue
+                safe_items = [item for item in (*findings, *evidence)
+                              if isinstance(item, str) and DIAGNOSTIC_TEXT.fullmatch(item)
+                              and not re.search(
+                                  r"https?://|bearer|token|password|secret|credential|private",
+                                  item, re.IGNORECASE)]
+                rationale = gate.get("rationale")
+                if (not isinstance(rationale, str) or not DIAGNOSTIC_TEXT.fullmatch(rationale)
+                        or re.search(
+                            r"https?://|bearer|token|password|secret|credential|private",
+                            rationale, re.IGNORECASE)):
+                    rationale = None
+                gate_summaries.append({
+                    "gate": gate["gate"], "verdict": gate["verdict"],
+                    "revision_digest": gate["revision_digest"],
+                    "patch_digest": gate["patch_digest"],
+                    "plan_set_revision_id": gate.get("plan_set_revision_id"),
+                    "source_revision_id": gate.get("source_revision_id"),
+                    "evaluator": gate["evaluator"],
+                    "policy_version": gate["policy_version"],
+                    "contract_version": gate["contract_version"],
+                    "rationale": rationale,
+                    "findings": [item for item in safe_items if item in findings],
+                    "evidence": [item for item in safe_items if item in evidence],
+                    "created_at": gate["created_at"],
+                })
+        summary["gate_verdicts"] = gate_summaries
+        source = task.get("source_revision")
+        if (isinstance(source, dict)
+                and isinstance(source.get("source_revision_id"), str)
+                and re.fullmatch(r"src-[a-f0-9]{64}", source["source_revision_id"])
+                and type(source.get("revision")) is int and source["revision"] > 0
+                and isinstance(source.get("snapshot_digest"), str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", source["snapshot_digest"])):
+            summary["source_revision"] = {
+                "source_revision_id": source["source_revision_id"],
+                "revision": source["revision"],
+                "snapshot_digest": source["snapshot_digest"],
+            }
+        else:
+            summary["source_revision"] = None
+        plan_set_digest = task.get("plan_set_digest")
+        plan_set_revision_id = task.get("plan_set_revision_id")
+        if (isinstance(plan_set_digest, str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", plan_set_digest)
+                and isinstance(plan_set_revision_id, str)
+                and re.fullmatch(r"ps-[a-f0-9]{64}", plan_set_revision_id)):
+            summary["plan_set_digest"] = plan_set_digest
+            summary["plan_set_revision_id"] = plan_set_revision_id
+            summary["plan_set_current"] = task.get("plan_set_current") is True
+        else:
+            summary["plan_set_digest"] = None
+            summary["plan_set_revision_id"] = None
+            summary["plan_set_current"] = False
+        ready = task.get("ready_reconciliation")
+        if (isinstance(ready, dict)
+                and all(isinstance(ready.get(field), str) and 1 <= len(ready[field]) <= 256
+                        and not any(ord(char) <= 32 for char in ready[field])
+                        for field in ("project_id", "project_item_id"))
+                and ready.get("readiness") in ("ready", "not-ready", "removed")
+                and isinstance(ready.get("snapshot_digest"), str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", ready["snapshot_digest"])
+                and type(ready.get("updated_at")) in (int, float)):
+            summary["ready_reconciliation"] = {
+                "project_id": ready["project_id"],
+                "project_item_id": ready["project_item_id"],
+                "readiness": ready["readiness"],
+                "snapshot_digest": ready["snapshot_digest"],
+                "updated_at": ready["updated_at"],
+            }
+        else:
+            summary["ready_reconciliation"] = None
+        cancellation_summaries = []
+        cancellation_requests = task.get("cancellation_requests")
+        if isinstance(cancellation_requests, list):
+            for request in cancellation_requests[:8]:
+                if (not isinstance(request, dict)
+                        or type(request.get("attempt")) is not int
+                        or not 1 <= request["attempt"] <= 8
+                        or request.get("status") not in ("pending", "completed")
+                        or (request["status"] == "completed"
+                            and request.get("outcome") != "quiescent")
+                        or (request["status"] == "pending"
+                            and request.get("outcome") is not None)
+                        or type(request.get("updated_at")) not in (int, float)):
+                    continue
+                cancellation_summaries.append({
+                    "attempt": request["attempt"],
+                    "status": request["status"],
+                    "outcome": request.get("outcome"),
+                    "updated_at": request["updated_at"],
+                })
+        summary["cancellation_requests"] = cancellation_summaries
         return summary
 
     def task_execution(data):
@@ -267,13 +296,13 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
     def task_coordination(data):
         stored = data.get("coordination")
         stored = stored if isinstance(stored, dict) else {}
-        feedback = stored.get("latest_feedback")
-        safe_feedback = None
-        if (isinstance(feedback, dict) and feedback.get("stage") in ("supervisor", "worker", "judge")
-                and type(feedback.get("attempt")) is int and 1 <= feedback["attempt"] <= 8):
-            topics = feedback.get("review_topics")
-            safe_feedback = {
-                "stage": feedback["stage"], "attempt": feedback["attempt"],
+        guidance = stored.get("retry_guidance")
+        safe_guidance = None
+        if (isinstance(guidance, dict) and guidance.get("stage") in ("supervisor", "worker", "judge")
+                and type(guidance.get("attempt")) is int and 1 <= guidance["attempt"] <= 8):
+            topics = guidance.get("review_topics")
+            safe_guidance = {
+                "stage": guidance["stage"], "attempt": guidance["attempt"],
                 "review_topics": [topic for topic in ("tests", "correctness", "security", "scope", "patch-integrity")
                                   if isinstance(topics, list) and topic in topics],
             }
@@ -281,7 +310,7 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
         score = result.get("score") if isinstance(result, dict) else None
         return {
             "plan_recorded": stored.get("plan_recorded") is True,
-            "latest_feedback": safe_feedback,
+            "retry_guidance": safe_guidance,
             "judge_score": score if type(score) in (int, float) and 0 <= score <= 1 else None,
         }
 
@@ -359,7 +388,7 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             "pr-policy-required", "pr-base-branch-not-allowed", "pr-reviewer-policy-invalid",
             "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
             "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
-            "judge-rejected", "human-feedback-revision",
+            "judge-rejected", "ready-revoked",
         }
         topics = ("tests", "correctness", "security", "scope", "patch-integrity")
         safe_events = []
@@ -385,10 +414,12 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             safe_events.append({
                 "timestamp": timestamp,
                 "attempt": attempt,
-                "actor": event.get("actor") if event.get("actor") in ("supervisor", "worker", "judge") else "supervisor",
+                "actor": event.get("actor") if event.get("actor") in (
+                    "supervisor", "worker", "judge", "github-projects-reader") else "supervisor",
                 "action": event.get("action") if event.get("action") in ("claim", "plan", "dispatch", "candidate", "review", "publish", "task") else "task",
                 "outcome": event.get("outcome") if event.get("outcome") in (
-                    "started", "recorded", "reused", "dispatched", "returned", "failed", "accepted", "rejected", "retrying", "completed") else "recorded",
+                    "started", "recorded", "reused", "dispatched", "returned", "failed", "accepted",
+                    "rejected", "retrying", "completed", "cancelled") else "recorded",
                 "reason": event.get("reason") if event.get("reason") in reasons else None,
                 "validation_status": event.get("validation_status") if event.get("validation_status") in ("passed", "failed", "not-run") else None,
                 "score": event.get("score") if type(event.get("score")) in (int, float) and 0 <= event["score"] <= 1 else None,
@@ -405,10 +436,6 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
     @app.get("/management/api/session")
     def session(subject: Annotated[str, Depends(identity)]):
         return {"subject": subject}
-
-    @app.get("/management/api/repositories", dependencies=[Depends(identity)])
-    def repository_names():
-        return {"repositories": sorted(repositories())}
 
     @app.get("/management/api/tasks", dependencies=[Depends(identity)])
     async def tasks(request: Request):
@@ -434,8 +461,8 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
             r"https://github\.com/" + re.escape(repo) + r"/pull/[1-9][0-9]*", pr_url, re.IGNORECASE)) else None
         return summary
 
-    @app.post("/management/api/tasks")
-    async def submit(request: Request, subject: Annotated[str, Depends(identity)]):
+    @app.post("/management/api/ready/reconcile")
+    async def reconcile_ready(request: Request, _subject: Annotated[str, Depends(identity)]):
         if request.headers.get("origin") != origin or request.headers.get("x-management-request") != "1":
             raise HTTPException(403, "same-origin-request-required")
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
@@ -443,24 +470,16 @@ def create_app(settings=None, transport=None, signing_keys=None, github_transpor
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > 4096:
+            if len(body) > 1024:
                 raise HTTPException(413, "request-too-large")
         try:
             payload = json.loads(body)
         except (ValueError, UnicodeDecodeError):
-            raise HTTPException(400, "invalid-submission") from None
-        if (not isinstance(payload, dict) or set(payload) != {"repo", "issue_number"}
-                or not isinstance(payload["repo"], str) or not REPOSITORY.fullmatch(payload["repo"])
-                or type(payload["issue_number"]) is not int or not 1 <= payload["issue_number"] <= 2147483647):
-            raise HTTPException(400, "invalid-submission")
-        allowed = repositories()
-        repo = next((repo for repo in allowed if repo.lower() == payload["repo"].lower()), None) if allowed else payload["repo"]
-        if repo is None:
-            raise HTTPException(403, "repository-not-authorized")
-        user_token = github_token(request, subject)
-        status, data = await gateway("POST", "/api/v1/tasks/spawn",
-                                     payload={"repo": repo, "issue_number": payload["issue_number"]}, user_token=user_token)
-        return JSONResponse(task_summary(data), status_code=status)
+            raise HTTPException(400, "invalid-ready-reconciliation") from None
+        if payload != {}:
+            raise HTTPException(400, "invalid-ready-reconciliation")
+        status, data = await gateway("POST", "/api/v1/projects/ready/reconcile", payload={})
+        return JSONResponse(data, status_code=status)
 
     @app.get("/management/api/config", dependencies=[Depends(identity)])
     async def config():

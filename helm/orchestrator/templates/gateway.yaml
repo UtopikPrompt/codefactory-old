@@ -61,6 +61,12 @@ spec:
               value: {{ .Values.githubAuth.appId | quote }}
             - name: GITHUB_APP_PRIVATE_KEY_FILE
               value: /etc/github-app/private-key.pem
+            - name: GITHUB_PROJECT_ID
+              value: {{ .Values.githubProjects.projectId | quote }}
+            - name: GITHUB_PROJECT_STATUS_FIELD_ID
+              value: {{ .Values.githubProjects.statusFieldId | quote }}
+            - name: GITHUB_PROJECTS_POLL_INTERVAL_SECONDS
+              value: {{ .Values.githubProjects.pollIntervalSeconds | quote }}
             - name: GITHUB_REPOSITORY_POLICIES
               value: {{ .Values.githubAuth.repositories | toJson | quote }}
             {{- with .Values.githubAuth.workflowPolicy }}
@@ -73,6 +79,19 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secretRefs.managementServiceToken.name | quote }}
                   key: {{ .Values.secretRefs.managementServiceToken.key | quote }}
+            {{- end }}
+            - name: GITHUB_PROJECTS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretRefs.githubProjectsToken.name | quote }}
+                  key: {{ .Values.secretRefs.githubProjectsToken.key | quote }}
+                  optional: true
+            {{- if .Values.githubWebhook.enabled }}
+            - name: GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretRefs.githubWebhook.name | quote }}
+                  key: {{ .Values.secretRefs.githubWebhook.key | quote }}
             {{- end }}
             - name: GATEWAY_TRANSPORT_MODE
               value: {{ .Values.gateway.transportMode | quote }}

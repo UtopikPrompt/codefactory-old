@@ -6,8 +6,21 @@ githubAuth:
   workflowPolicy:
     ref: refs/heads/main
     workflow: .github/workflows/drain.yaml
-    events: [ issues, workflow_dispatch ]
+    events: [ workflow_dispatch ]
   repositories: []
+
+githubProjects:
+  projectId: ""
+  statusFieldId: ""
+  pollIntervalSeconds: 60
+
+githubWebhook:
+  enabled: false
+  ingress:
+    enabled: false
+    host: ""
+    tlsTermination: internal
+    tlsSecretName: "orchestrator-github-webhook-tls"
 
 imagePullSecrets:
 - name: codefactory-ghcr-pull
@@ -25,8 +38,6 @@ supervisor:
 
 management:
   enabled: false
-  github:
-    clientId: ""
   authMode: admin
   oidc:
     issuer: ""

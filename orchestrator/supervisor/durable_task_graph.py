@@ -1,6 +1,7 @@
-"""LangGraph stages over the gateway-owned v3 broker state."""
+"""LangGraph stages over the gateway-owned v10 broker state."""
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -14,7 +15,7 @@ from task_runtime import (
     validate_task_id,
 )
 
-WORKFLOW_SCHEMA_VERSION = 2
+WORKFLOW_SCHEMA_VERSION = 3
 
 
 class DurableTaskState(TypedDict, total=False):
@@ -53,10 +54,52 @@ class DurableTaskWorkflow:
 
     def _task(self, state, config):
         task = self.supervisor.broker.state(state["task_id"])
+        readiness = task.get("ready_reconciliation")
+        if not isinstance(readiness, dict) or readiness.get("readiness") != "ready":
+            raise RuntimeError("ready-revoked")
         if (task["status"] != "running" or task.get("claim_owner") != self._owner(config)
                 or task.get("attempts") != state["attempt"]):
             raise RuntimeError("task-claim-lost")
         return task
+
+    @staticmethod
+    def _preflight_accepted(task):
+        digest = task.get("plan_set_digest")
+        set_id = task.get("plan_set_revision_id")
+        source_id = task.get("source_revision_id")
+        if (not isinstance(task.get("plan"), str) or not task["plan"]
+                or not task.get("plan_set_current")
+                or not isinstance(digest, str) or not isinstance(set_id, str)
+                or not isinstance(source_id, str)):
+            return False
+        for verdict in task.get("gate_verdicts", []):
+            if (isinstance(verdict, dict) and verdict.get("gate") == "preflight"
+                    and verdict.get("contract_version") == 1
+                    and verdict.get("revision_digest") == digest
+                    and verdict.get("plan_set_revision_id") == set_id
+                    and verdict.get("source_revision_id") == source_id):
+                return verdict.get("verdict") == "ACCEPT"
+        return False
+
+    @staticmethod
+    def _quality_accepted(task):
+        try:
+            candidate = json.loads(task.get("result") or "{}")
+        except (TypeError, ValueError):
+            return False
+        patch = candidate.get("patch") if isinstance(candidate, dict) else None
+        if not isinstance(patch, str) or not patch:
+            return False
+        digest = "sha256:" + hashlib.sha256(patch.encode()).hexdigest()
+        source_id = task.get("source_revision_id")
+        for verdict in task.get("gate_verdicts", []):
+            if (isinstance(verdict, dict) and verdict.get("gate") == "quality"
+                    and verdict.get("contract_version") == 1
+                    and verdict.get("revision_digest") == digest
+                    and verdict.get("patch_digest") == digest
+                    and verdict.get("source_revision_id") == source_id):
+                return verdict.get("verdict") == "PASS"
+        return False
 
     def _runtime(self, task):
         _, runtime = self.supervisor._load_pinned_catalog(task)
@@ -91,13 +134,17 @@ class DurableTaskWorkflow:
                 claim_owner=self._owner(config), attempt=state["attempt"],
                 error="max-total-attempts-exhausted")
             return {"terminal": True}
-        if not task["plan"]:
+        if not task["plan"] or not task.get("plan_set_current"):
             plan = await supervisor._plan_task(task, catalog, runtime)
             self._transition(task, config, updates={"plan": plan}, event={
                 "actor": "supervisor", "action": "plan", "outcome": "recorded",
-            })
+            }, requeue=True)
+            return {"terminal": True}
         else:
             self._event(task, config, "supervisor", "plan", "reused")
+        if not self._preflight_accepted(task):
+            self._transition(task, config, requeue=True)
+            return {"terminal": True}
         return state
 
     async def dispatch(self, state, config):
@@ -111,9 +158,15 @@ class DurableTaskWorkflow:
         endpoint = endpoints[(task["attempts"] - 1) % len(endpoints)]
         runtime = dict(runtime)
         runtime["coder_url"] = endpoint["url"]
-        envelope = task.get("signing_envelope") or self.supervisor.broker.seal(task, self._owner(config))
+        owner = self._owner(config)
+        envelope = task.get("signing_envelope") or self.supervisor.broker.seal(task, owner)
         task = {**task, "signing_envelope": envelope}
-        job_name = self.supervisor._dispatch_task(task, runtime)
+        job_name = self.supervisor._worker_job_name(task)
+        self.supervisor.broker.jobstart(task, owner, job_name)
+        task = self._task(state, config)
+        dispatched_name = self.supervisor._dispatch_task(task, runtime)
+        if dispatched_name != job_name:
+            raise RuntimeError("worker-job-name-mismatch")
         self.supervisor.broker.joback(task, self._owner(config), job_name)
         return state
 
@@ -158,6 +211,22 @@ class DurableTaskWorkflow:
         runtime = self._runtime(task)
         score, review = await self.supervisor._judge_candidate(task, candidate, runtime)
         accepted = score >= float(runtime["threshold"])
+        patch_digest = "sha256:" + hashlib.sha256(candidate["patch"].encode()).hexdigest()
+        validation_digest = "sha256:" + hashlib.sha256(
+            json.dumps(candidate.get("validation"), sort_keys=True).encode()).hexdigest()
+        quality = self.supervisor.broker.quality_verdict(
+            task, self._owner(config), "PASS" if accepted else "REVISE",
+            patch_digest, task["config_hash"], score, review_topics(review), [
+                "worker-validation:passed",
+                "patch-digest:" + patch_digest,
+                "validation-digest:" + validation_digest,
+                "judge-score:" + format(score, ".6f"),
+                "quality-threshold:" + format(float(runtime["threshold"]), ".6f"),
+            ])
+        if (not isinstance(quality, dict) or quality.get("task_id") != task["task_id"]
+                or quality.get("gate") != "quality"
+                or quality.get("verdict") != ("PASS" if accepted else "REVISE")):
+            raise RuntimeError("quality-verdict-unverified")
         summary = safe_judge_review(review, (
             task["payload"], candidate.get("patch", ""),
             *(edit.get("content", "") for edit in candidate.get("edits", [])),
@@ -177,6 +246,8 @@ class DurableTaskWorkflow:
         task = self._task(state, config)
         if task["pr_url"]:
             return state
+        if not self._quality_accepted(task):
+            raise RuntimeError("quality-verdict-required")
         candidate = json.loads(task["result"] or "{}")
         candidate.pop("attempt", None)
         pr_url = self.supervisor._publish_candidate(task, candidate, self._runtime(task))
@@ -187,6 +258,8 @@ class DurableTaskWorkflow:
 
     async def complete(self, state, config):
         task = self._task(state, config)
+        if not self._quality_accepted(task):
+            raise RuntimeError("quality-verdict-required")
         if not task["pr_url"]:
             raise RuntimeError("pr-publication-unverified")
         self.supervisor._complete_via_gateway(

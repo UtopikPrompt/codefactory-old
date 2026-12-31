@@ -1,8 +1,7 @@
 import { Fragment, useEffect, useState, useSyncExternalStore } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import * as Dialog from '@radix-ui/react-dialog'
-import { Activity, ArrowLeft, ArrowRight, Bot, Check, ChevronRight, CircuitBoard, Copy, ExternalLink, GitPullRequest, ListTodo, LoaderCircle, LockKeyhole, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowRight, Bot, Check, ChevronRight, CircuitBoard, Copy, ExternalLink, GitPullRequest, ListTodo, LoaderCircle, LockKeyhole, RefreshCw, ShieldCheck, X } from 'lucide-react'
 import { api, ApiError } from './api'
 import type { Config, ConfigDraft, Task, TaskPage } from './api'
 import Interactions from './Interactions'
@@ -27,60 +26,47 @@ function IconButton({ label, children, onClick, disabled }: { label: string; chi
     return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>
 }
 
-function Submission({ onSubmitted }: { onSubmitted: (task: Task) => void }) {
-    const [open, setOpen] = useState(false)
-    const [repo, setRepo] = useState('')
-    const [issue, setIssue] = useState('')
-    const repositories = useQuery({ queryKey: ['repositories'], queryFn: () => api<{ repositories: string[] }>('/repositories'), enabled: open, retry: false })
-    const github = useQuery({ queryKey: ['github-session'], queryFn: () => api<{ connected: boolean; configured: boolean }>('/github/session'), enabled: open, retry: false })
-    const connection = useMutation({
-        mutationFn: () => api<{ authorization_url: string }>('/github/connect', {}),
-        onSuccess: data => { window.location.assign(data.authorization_url) }
+function ReadyReconciliation({ onReconciled }: { onReconciled: () => void }) {
+    const [summary, setSummary] = useState<{
+        status: 'reconciled' | 'superseded'
+        ready: number
+        admitted: number
+        removed: number
+    } | null>(null)
+    const reconciliation = useMutation({
+        mutationFn: () => api<{
+            status: 'reconciled' | 'superseded'
+            ready: number
+            admitted: number
+            removed: number
+        }>('/ready/reconcile', {}),
+        onSuccess: result => { setSummary(result); onReconciled() }
     })
-    const disconnection = useMutation({
-        mutationFn: () => api('/github/disconnect', {}),
-        onSuccess: () => { void github.refetch() }
-    })
-    const submission = useMutation({
-        mutationFn: (payload: { repo: string; issue_number: number }) => api<Task>('/tasks', payload),
-        onSuccess: task => { setOpen(false); setIssue(''); onSubmitted(task) }
-    })
-    const dynamic = repositories.data?.repositories.length === 0
-    const validRepo = dynamic ? /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) : (repositories.data?.repositories.includes(repo) ?? false)
-    const valid = github.data?.connected && validRepo && /^[1-9][0-9]*$/.test(issue) && Number(issue) <= 2147483647
-    function submit(event: FormEvent) {
-        event.preventDefault()
-        if (valid && !submission.isPending) submission.mutate({ repo, issue_number: Number(issue) })
-    }
-    return <Dialog.Root open={open} onOpenChange={value => { if (!submission.isPending) { setOpen(value); submission.reset() } }}>
-        <Dialog.Trigger asChild><button className="primary"><Plus />New task</button></Dialog.Trigger>
-        <Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="dialog" aria-describedby={undefined}
-            onEscapeKeyDown={event => { if (submission.isPending) event.preventDefault() }}>
-            <div className="dialog-heading"><Dialog.Title>Submit task</Dialog.Title><Dialog.Close asChild><button className="icon-button" aria-label="Close submission" title="Close submission" disabled={submission.isPending}><X /></button></Dialog.Close></div>
-            <form onSubmit={submit}>
-                {github.data?.connected ? <button type="button" onClick={() => disconnection.mutate()} disabled={disconnection.isPending}><ShieldCheck />Disconnect GitHub</button>
-                    : <button type="button" onClick={() => connection.mutate()} disabled={!github.data?.configured || connection.isPending}><GitPullRequest />Connect GitHub</button>}
-                {github.data && !github.data.configured && <p role="status">GitHub login is not configured.</p>}
-                {(github.error || connection.error || disconnection.error) && <p role="alert" className="error">{(github.error || connection.error || disconnection.error)?.message}</p>}
-                <label htmlFor="repository">Repository</label>
-                {dynamic ? <input id="repository" placeholder="owner/repository" value={repo} onChange={event => setRepo(event.target.value)} required disabled={submission.isPending} /> : <select id="repository" value={repo} onChange={event => setRepo(event.target.value)} required disabled={submission.isPending || repositories.isPending}>
-                    <option value="">Select repository</option>{repositories.data?.repositories.map(name => <option key={name}>{name}</option>)}
-                </select>}
-                {repositories.isPending && <p role="status">Loading repositories</p>}
-                {repositories.isError && <QueryState error={repositories.error} retry={() => { void repositories.refetch() }} />}
-                <label htmlFor="issue">Issue number</label>
-                <input id="issue" type="number" min="1" max="2147483647" step="1" inputMode="numeric" value={issue} onChange={event => setIssue(event.target.value)} required disabled={submission.isPending} />
-                {submission.isError && <p className="error" role="alert">{submission.error.message}</p>}
-                <div className="form-actions"><Dialog.Close asChild><button type="button" disabled={submission.isPending}>Cancel</button></Dialog.Close><button className="primary" disabled={!valid || submission.isPending}>{submission.isPending ? <LoaderCircle className="spin" /> : <Plus />}{submission.isPending ? 'Submitting' : 'Submit task'}</button></div>
-            </form>
-        </Dialog.Content></Dialog.Portal>
-    </Dialog.Root>
+    return <div className="ready-reconciliation">
+        <button className="primary" onClick={() => reconciliation.mutate()} disabled={reconciliation.isPending}>
+            {reconciliation.isPending ? <LoaderCircle className="spin" /> : <RefreshCw />}
+            {reconciliation.isPending ? 'Reconciling Ready' : 'Reconcile Ready'}
+        </button>
+        {reconciliation.isError && <p className="error" role="alert">{reconciliation.error.message}</p>}
+        {summary && <p role="status">{summary.status === 'superseded'
+            ? 'A newer Project poll superseded this reconciliation.'
+            : `${summary.ready} Ready · ${summary.admitted} admitted · ${summary.removed} removed`}</p>}
+    </div>
 }
 
 function TaskDetail({ taskId }: { taskId: string }) {
     const query = useQuery({ queryKey: ['task', taskId], queryFn: () => api<Task>(`/tasks/${encodeURIComponent(taskId)}`), refetchInterval: 10000 })
     const task = query.data
     const execution = task?.execution
+    const gateVerdicts = task?.gate_verdicts || []
+    const preflight = gateVerdicts.find(gate => gate.contract_version === 1 && gate.gate === 'preflight'
+        && task?.plan_set_current
+        && gate.revision_digest === task.plan_set_digest
+        && gate.plan_set_revision_id === task.plan_set_revision_id
+        && gate.source_revision_id === task.source_revision?.source_revision_id)
+    const quality = gateVerdicts.find(gate => gate.contract_version === 1 && gate.gate === 'quality'
+        && gate.source_revision_id === task?.source_revision?.source_revision_id)
+    const legacyGateVerdicts = gateVerdicts.filter(gate => gate.contract_version !== 1)
     return <section id={`task-detail-${taskId}`} className="task-detail" aria-label={`Task detail for ${taskId}`}>
         <div className="detail-heading"><div><span className="eyebrow">Task detail</span><h2 className="task-identifier">{taskId}</h2></div><a className="icon-button" href="#/tasks" aria-label="Collapse task detail" title="Collapse task detail"><X /></a></div>
         {query.isPending || query.isError || !task ? <QueryState loading={query.isPending} error={query.error} retry={() => { void query.refetch() }} /> : <>
@@ -108,12 +94,45 @@ function TaskDetail({ taskId }: { taskId: string }) {
                         <dt>Attempts</dt><dd>{task.attempts ?? 'Not recorded'}</dd>
                         <dt>Retry of</dt><dd>{task.retry_of ? <a href={`#/tasks/${task.retry_of}`}>{task.retry_of}</a> : 'None'}</dd>
                         <dt>Next attempt</dt><dd>{task.retry_task_id ? <a href={`#/tasks/${task.retry_task_id}`}>{task.retry_task_id}</a> : 'None'}</dd>
+                        <dt>Source revision</dt><dd>{task.source_revision
+                            ? `${task.source_revision.revision} · ${task.source_revision.snapshot_digest}`
+                            : 'Not recorded'}</dd>
+                        {task.ready_reconciliation && <>
+                            <dt>Project eligibility</dt><dd>{task.ready_reconciliation.readiness}</dd>
+                            <dt>Project item</dt><dd className="mono">{task.ready_reconciliation.project_item_id}</dd>
+                        </>}
                     </dl>
                 </section>
                 <section className="detail-section" aria-labelledby={`config-heading-${taskId}`}>
                     <h3 id={`config-heading-${taskId}`}>Configuration snapshot</h3>
                     <dl><dt>Version</dt><dd>{task.config_version || 'Not recorded'}</dd><dt>Hash</dt><dd className="mono">{task.config_hash || 'Not recorded'}</dd></dl>
                     {task.pr_url && <a className="review-link" href={task.pr_url} target="_blank" rel="noreferrer"><GitPullRequest />Human review<ExternalLink /></a>}
+                </section>
+                <section className="detail-section" aria-labelledby={`gates-heading-${taskId}`}>
+                    <h3 id={`gates-heading-${taskId}`}>Revision-bound gates</h3>
+                    <dl>
+                        <dt>Preflight</dt><dd>{preflight?.verdict || (legacyGateVerdicts.some(gate => gate.gate === 'preflight')
+                            ? 'Legacy verdict unverified; current verdict required'
+                            : task.plan ? 'Awaiting verdict' : 'Plan not recorded')}</dd>
+                        <dt>Ordered plan set</dt><dd className="mono">{task.plan_set_digest || 'Not recorded'}
+                            {!task.plan_set_current && task.plan_set_digest ? ' · stale' : ''}</dd>
+                        <dt>Quality</dt><dd>{quality?.verdict || (legacyGateVerdicts.some(gate => gate.gate === 'quality')
+                            ? 'Legacy verdict unverified; current verdict required'
+                            : 'Awaiting candidate evidence')}</dd>
+                    </dl>
+                    {task.plan && <details>
+                        <summary>Plan · {task.plan_digest || 'digest unavailable'}</summary>
+                        <pre>{task.plan}</pre>
+                    </details>}
+                    {[preflight, quality].filter(Boolean).map(gate => gate && <div key={gate.gate}>
+                        <h4>{gate.gate === 'preflight' ? 'Preflight evidence' : 'Quality evidence'}</h4>
+                        <p>{gate.rationale || gate.evaluator}</p>
+                        <ul>{[...gate.findings, ...gate.evidence].map((item, index) =>
+                            <li className="mono" key={`${gate.gate}-${index}`}>{item}</li>)}</ul>
+                    </div>)}
+                    {legacyGateVerdicts.length > 0 && <p role="note">
+                            Older gate records are retained for audit but are not used to authorize execution or publication.
+                    </p>}
                 </section>
             </div>
             <Interactions task={task} />
@@ -132,11 +151,8 @@ function Tasks({ taskId }: { taskId?: string }) {
     if (status) params.set('status', status)
     if (filter) params.set('repo', filter)
     const query = useQuery({ queryKey: ['tasks', status, filter, offset], queryFn: () => api<TaskPage>(`/tasks?${params}`), refetchInterval: 10000 })
-    function submitted(task: Task) {
-        setStatus(''); setRepo(''); setFilter(''); setOffset(0)
+    function reconciled() {
         void client.invalidateQueries({ queryKey: ['tasks'] })
-        void client.invalidateQueries({ queryKey: ['task', task.task_id] })
-        window.location.hash = `/tasks/${task.task_id}`
     }
     async function copyTaskName(taskId: string) {
         try {
@@ -147,7 +163,7 @@ function Tasks({ taskId }: { taskId?: string }) {
         }
     }
     return <>
-        <header className="page-heading"><div><div className="eyebrow"><Activity />Runtime</div><h1>Tasks</h1></div><Submission onSubmitted={submitted} /></header>
+        <header className="page-heading"><div><div className="eyebrow"><Activity />Runtime</div><h1>Tasks</h1></div><ReadyReconciliation onReconciled={reconciled} /></header>
         <div className="toolbar">
             <label className="filter-label">Status<select value={status} onChange={event => { setStatus(event.target.value); setOffset(0) }}><option value="">All statuses</option>{['queued', 'running', 'completed', 'failed'].map(value => <option key={value}>{value}</option>)}</select></label>
             <form className="repo-filter" onSubmit={event => { event.preventDefault(); setFilter(repo.trim()); setOffset(0) }}>

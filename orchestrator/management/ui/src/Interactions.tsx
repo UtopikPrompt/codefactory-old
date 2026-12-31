@@ -51,12 +51,13 @@ function workerName(role: Task['role']) {
 
 function eventTitle(event: OperationalEvent, role: Task['role']) {
     if (event.action === 'claim') return 'Supervisor claimed this attempt'
-    if (event.action === 'plan') return event.outcome === 'reused' ? 'Saved plan reused' : 'Plan recorded'
+    if (event.action === 'plan') return event.outcome === 'reused' ? 'Saved plan reused' : 'Plan recorded for Preflight'
     if (event.action === 'dispatch') return 'Worker job dispatched'
     if (event.action === 'candidate') return event.outcome === 'failed' ? `${workerName(role)} could not return a candidate` : `${workerName(role)} returned a candidate`
     if (event.action === 'review') return event.outcome === 'accepted' ? 'Judge accepted the candidate' : 'Judge rejected the candidate'
     if (event.action === 'publish') return 'Candidate published for human review'
     if (event.outcome === 'retrying') return 'Task queued for another attempt'
+    if (event.outcome === 'cancelled') return 'Task cancelled after Ready was removed'
     if (event.outcome === 'failed') return 'Task failed'
     if (event.outcome === 'completed') return 'Task completed'
     return 'Task event recorded'
@@ -65,8 +66,8 @@ function eventTitle(event: OperationalEvent, role: Task['role']) {
 function eventDescription(event: OperationalEvent, role: Task['role']) {
     if (event.action === 'claim') return 'The supervisor claimed the task and started this attempt.'
     if (event.action === 'plan') return event.outcome === 'reused'
-        ? 'The supervisor reused the bounded plan saved earlier. Plan text is withheld.'
-        : 'A bounded plan was saved. Plan text is withheld.'
+        ? 'The supervisor reused the immutable plan revision shown with its gate evidence.'
+        : 'The immutable plan revision was saved and the task waits for Preflight.'
     if (event.action === 'dispatch') return 'The supervisor created a worker job for this attempt.'
     if (event.action === 'candidate') return `${workerName(role)} result received. Sandbox validation: ${event.validation_status || 'not recorded'}.`
     if (event.action === 'review') return event.outcome === 'rejected'
@@ -76,10 +77,16 @@ function eventDescription(event: OperationalEvent, role: Task['role']) {
     if (event.action === 'task' && event.outcome === 'retrying') return 'The supervisor recorded that this task will be retried.'
     if (event.action === 'task' && event.outcome === 'failed') return 'The supervisor recorded a terminal task failure.'
     if (event.action === 'task' && event.outcome === 'completed') return 'The supervisor recorded task completion.'
+    if (event.action === 'task' && event.outcome === 'cancelled') {
+        return event.reason === 'ready-revoked'
+            ? 'The gateway observed Ready removal, stopped further task progression and requested deletion of any active worker job. Existing PRs are not changed.'
+            : 'The task was cancelled and no later stage will run.'
+    }
     return 'The task outcome was recorded for this attempt.'
 }
 
 function eventActor(event: OperationalEvent, role: Task['role']) {
+    if (event.actor === 'github-projects-reader') return 'GitHub Projects'
     const actor = event.actor === 'worker' ? `${workerName(role).replace(' worker', '')} (worker)` : event.actor === 'judge' ? 'Judge' : 'Supervisor'
     return event.action === 'task' && event.actor !== 'supervisor' ? `Failure stage: ${actor}` : actor
 }
@@ -135,22 +142,23 @@ function ExecutionFlow({ events, role }: { events: OperationalEvent[] | null | u
 export default function Interactions({ task }: { task: Task }) {
     const execution = task.execution
     const coordination = task.coordination
-    const feedback = coordination?.latest_feedback
+    const retryGuidance = coordination?.retry_guidance
+    const latestCancellation = task.cancellation_requests?.[0]
     const score = coordination?.judge_score
     const hasScore = typeof score === 'number'
-    const recorded = Boolean(task.events?.length || coordination?.plan_recorded || execution?.job_name || execution?.worker_status || execution?.validation_status || execution?.report_failed || hasScore || feedback)
+    const recorded = Boolean(task.events?.length || coordination?.plan_recorded || execution?.job_name || execution?.worker_status || execution?.validation_status || execution?.report_failed || hasScore || retryGuidance || latestCancellation)
     return <section className="interactions" aria-labelledby={`interactions-${task.task_id}`}>
         <div className="interaction-heading">
             <h3 id={`interactions-${task.task_id}`}>Agent interactions</h3>
             <span className="muted">Task snapshot · {task.attempts ? `Attempt count: ${task.attempts}` : 'No attempts recorded'}</span>
         </div>
-        <p className="interaction-note">Sanitized operational history, not a live conversation. Jobs and feedback may belong to earlier attempts. Refreshes every 10 seconds.</p>
+        <p className="interaction-note">Sanitized operational history, not a live conversation. Jobs and retry guidance may belong to earlier attempts. Refreshes every 10 seconds.</p>
         {!recorded && <p className="interaction-empty" role="status">No agent interactions recorded yet. A queued task does not confirm that an agent has started.</p>}
         <ul className="interaction-grid" aria-label="Recorded agent activity">
             <li>
                 <h4>Supervisor</h4>
                 <strong>{coordination?.plan_recorded ? 'Plan recorded' : 'No plan recorded'}</strong>
-                <p>Coordinates planning, worker dispatch and candidate review. Plan contents are not exposed.</p>
+                <p>Coordinates planning, Preflight, worker dispatch and candidate review. The exact plan revision is shown with its gate evidence above.</p>
             </li>
             <li>
                 <h4>Supervisor → worker</h4>
@@ -165,23 +173,29 @@ export default function Interactions({ task }: { task: Task }) {
                 {execution?.report_failed && <p className="error">Result reporting failed.</p>}
             </li>
             <li>
-                <h4>Judge → supervisor</h4>
+                <h4>Judge → Quality gate</h4>
                 <strong>{hasScore ? `Recorded score: ${score.toFixed(2)} / 1` : 'No judge score retained'}</strong>
-                <p>Only persisted review results are shown. A candidate or completed task alone does not confirm a judge interaction.</p>
+                <p>Publication and completion require a Quality verdict bound to the exact validated patch. A candidate or completed task alone does not confirm that evidence.</p>
             </li>
         </ul>
         <div className="interaction-feedback">
-            <h4>Feedback loop</h4>
-            {feedback ? <>
-                <p><strong>Source: {feedback.stage}</strong> · Feedback from attempt {feedback.attempt}</p>
-                {feedback.review_topics.length > 0 && <p>Review topics: {feedback.review_topics.join(', ')}</p>}
-                <p>Latest saved feedback only; delivery to a later coder call is not tracked. Raw reviews are not exposed.</p>
-                {task.retry_of && <p>Feedback can be inherited from the original task linked in Retry of below; its attempt number may refer to that task.</p>}
-            </> : <p>No retry feedback recorded. Events below belong only to this task; events from a parent retry are not copied here.</p>}
+            <h4>Retry guidance</h4>
+            {retryGuidance ? <>
+                <p><strong>Source: {retryGuidance.stage}</strong> · Attempt {retryGuidance.attempt}</p>
+                {retryGuidance.review_topics.length > 0 && <p>Review topics: {retryGuidance.review_topics.join(', ')}</p>}
+                <p>Closed-vocabulary diagnostics are provided to the next worker attempt. Human PR comment intake is not connected.</p>
+                {task.retry_of && <p>Guidance may be inherited from the earlier task linked in Retry of below.</p>}
+            </> : <p>No retry guidance recorded. Events below belong only to this task; events from a parent retry are not copied here.</p>}
         </div>
+        {latestCancellation && <div className="interaction-cancellation" role="status">
+            <h4>Ready revocation · attempt {latestCancellation.attempt}</h4>
+            {latestCancellation.status === 'pending'
+                ? <p>Worker quiescence is still being confirmed. Retry admission remains blocked while the Job or any active Pod may exist.</p>
+                : <p>The supervisor confirmed the worker Job and Pods are quiescent.</p>}
+        </div>}
         <div className="interaction-outcome">
             <h4>Outcome</h4>
-            <p>Task state: <strong>{task.status}</strong>. {task.status === 'queued' ? 'Waiting for a supervisor claim or retry.' : task.status === 'running' ? 'Execution is in progress; the active agent is not tracked.' : task.status === 'completed' ? 'Execution completed; human approval is not tracked here.' : 'Execution failed; see failure details below.'}</p>
+            <p>Task state: <strong>{task.status}</strong>. {task.status === 'queued' ? task.plan ? 'Waiting for the exact plan revision to receive Preflight acceptance.' : 'Waiting for a supervisor planning claim or retry.' : task.status === 'running' ? 'Execution is in progress; the active agent is not tracked.' : task.status === 'completed' ? 'Execution completed; human approval is not tracked here.' : 'Execution failed; see failure details below.'}</p>
             {task.pr_url && <p>A pull request is available via Human review below; this does not mean it was approved or merged.</p>}
         </div>
         <div className="interaction-timeline-section">

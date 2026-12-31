@@ -1,7 +1,8 @@
 # React + TypeScript + Vite
 
-**CURRENT source:** this UI consumes the gateway's v2 task
-state and does not manage task capabilities or repository credentials.
+**CURRENT source:** this UI consumes gateway-owned task v7 state, displays the
+latest Ready reconciliation status, and can trigger a read-only Project poll.
+It does not manage task capabilities, Project status, or repository credentials.
 Provider-neutral `github-service` and PR callback
 surfaces are **TARGET/UNKNOWN** and have no UI route or contract here.
 

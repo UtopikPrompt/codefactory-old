@@ -2,7 +2,7 @@
 
 **Status:** **HISTORICAL/SUPERSEDED**. This proposal described missing role,
 prompt, and tool configuration before the pinned agent catalog and gateway-owned
-task v2 existed. **CURRENT source:** the catalog defines
+task v7 existed. **CURRENT source:** the catalog defines
 `coder`, `doc`, and `judge` role boundaries and pinned guidance. Do not treat the
 implementation items below as a current gap list. Provider-neutral
 `github-service` and PR callback tooling are **TARGET/UNKNOWN**.

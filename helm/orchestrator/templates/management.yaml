@@ -43,8 +43,6 @@ spec:
           env:
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
-            - name: GITHUB_REPOSITORY_POLICIES
-              value: {{ .Values.githubAuth.repositories | toJson | quote }}
             - name: MANAGEMENT_SERVICE_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -54,16 +52,6 @@ spec:
               value: {{ default (index .Values.supervisor.config "acceptor-url") .Values.management.gatewayUrl | quote }}
             - name: MANAGEMENT_PUBLIC_ORIGIN
               value: {{ .Values.management.publicOrigin | quote }}
-            {{- if .Values.management.github.clientId }}
-            - name: MANAGEMENT_GITHUB_CLIENT_ID
-              value: {{ .Values.management.github.clientId | quote }}
-            - name: MANAGEMENT_GITHUB_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secretRefs.managementGithubClientSecret.name | default "codefactory-management-github-client-secret" | quote }}
-                  key: {{ .Values.secretRefs.managementGithubClientSecret.key | quote }}
-                  optional: true
-            {{- end }}
             - name: MANAGEMENT_AUTH_MODE
               value: {{ .Values.management.authMode | quote }}
             {{- if eq .Values.management.authMode "admin" }}

@@ -84,7 +84,7 @@ class GitHubAuth:
                         or not re.fullmatch(r"refs/heads/[A-Za-z0-9_.\-/]+", self.workflow["ref"])
                         or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9_-]+\.ya?ml", self.workflow["workflow"])
                         or not isinstance(self.workflow["events"], list) or not self.workflow["events"]
-                        or any(event not in ("issues", "workflow_dispatch") for event in self.workflow["events"])):
+                        or any(event != "workflow_dispatch" for event in self.workflow["events"])):
                     raise ValueError()
             if not policies and self.workflow is None:
                 raise ValueError()
@@ -103,7 +103,7 @@ class GitHubAuth:
                     raise ValueError()
                 for binding in policy["bindings"]:
                     if (set(binding) != {"event_name", "ref", "workflow_ref", "sub"}
-                            or binding["event_name"] not in ("issues", "workflow_dispatch")
+                            or binding["event_name"] != "workflow_dispatch"
                             or not isinstance(binding["ref"], str) or not binding["ref"].startswith("refs/heads/")
                             or binding["workflow_ref"] != repo + "/.github/workflows/drain.yaml@" + binding["ref"]
                             or binding["sub"] not in default_subjects(

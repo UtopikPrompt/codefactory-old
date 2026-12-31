@@ -2,7 +2,7 @@
 
 Orchestrator image for the autonomous LangGraph supervisor loop.
 
-**CURRENT source:** the gateway owns task-state SQLite v3.
+**CURRENT source:** the gateway owns task-state SQLite v7.
 The supervisor uses an externally provisioned RS256 key pair to create short-lived
 `supervisor-broker` and task/attempt-bound `task-capability` JWTs. Only the
 supervisor mounts the private key; the gateway mounts the public key. This is

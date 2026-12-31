@@ -3,9 +3,7 @@ Coder Worker sidecar for autonomous LangGraph coder agents.
 
 Runs inside a CPU-only Python 3.12 container (base image python:3.12-slim).
 Talks to a task-acceptor sidecar over HTTP:
-  * POST  /api/v1/tasks/spawn        -> spawn a task, get a task_id
-  * GET   /api/v1/tasks/{task_id}    -> poll status; 200 carries the result
-    * POST  /api/v1/tasks/{task_id}    -> report a candidate patch and evidence
+  * POST  /api/v1/tasks/{task_id}    -> report a candidate patch and evidence
 
 The worker performs focused code changes and returns candidate patches plus
 validation evidence. Selection and publication belong to the supervisor.
@@ -47,7 +45,6 @@ logger = logging.getLogger("worker")
 DEFAULT_ACCEPTOR_URL = "https://codefactory.local"
 HTTP_TIMEOUT = 30.0
 NATIVE_MODEL_TIMEOUT = 1800.0
-POLL_TIMEOUT = 1800.0
 
 # --------------------------------------------------------------------------- #
 # Metrics
@@ -123,13 +120,6 @@ async def _record_worker_metrics(task_id: str, final: dict, changed: int, job_st
     CODE_CHANGES.labels(role=role).inc(changed)
     JOB_DURATION.labels(role=role).observe(time.monotonic() - job_start)
     LAST_STATUS.labels(role=role, outcome=outcome).set(1)
-# Result helpers
-# --------------------------------------------------------------------------- #
-
-def _failure_result(task_id: str, message: str) -> dict:
-    return {"task_id": task_id, "error": message}
-
-
 # --------------------------------------------------------------------------- #
 # Code editor (generic, no real repo required at build time)
 # --------------------------------------------------------------------------- #
@@ -647,7 +637,7 @@ def render_patch(changed: list[str], contents: list[tuple[str, str]]) -> str:
 
 
 def _extract_edits(payload: dict) -> list[dict]:
-    """Extract file edits from a spawn payload (supports 'files' and 'edits')."""
+    """Extract file edits from the supervisor-assigned payload."""
     if not isinstance(payload, dict):
         return []
     for key in ("files", "edits", "changes"):
@@ -658,39 +648,15 @@ def _extract_edits(payload: dict) -> list[dict]:
     return _extract_edits(nested) if isinstance(nested, dict) else []
 
 
-# --------------------------------------------------------------------------- #
-# Worker loop
-# --------------------------------------------------------------------------- #
-
-def _extract_task_id(body: bytes) -> str:
-    try:
-        data = json.loads(body)
-        if not isinstance(data, dict):
-            return ""
-        for key in ("task_id", "id"):
-            value = data.get(key)
-            if isinstance(value, str) and value:
-                return value
-            if type(value) in (int, float):
-                return str(value)
-    except (json.JSONDecodeError, ValueError):
-        logger.debug("Failed to extract task_id from body")
-    return ""
-
-
 async def run_worker(
     acceptor_url: str,
-    worker_id: str,
-    spawn_payload: dict | None,
-    assigned_task_id: str | None = None,
+    assigned_payload: dict,
+    assigned_task_id: str,
 ) -> dict:
     _validate_gateway_url(acceptor_url)
-    if assigned_task_id is None:
-        raise ValueError("gateway-assignment-required")
-    if assigned_task_id is not None:
-        assigned_task_id = _validate_assigned_task(assigned_task_id, spawn_payload)
+    assigned_task_id = _validate_assigned_task(assigned_task_id, assigned_payload)
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
-        return await _run_worker(client, acceptor_url, worker_id, spawn_payload, assigned_task_id)
+        return await _run_worker(client, acceptor_url, assigned_payload, assigned_task_id)
 
 
 def _validate_assigned_task(task_id, payload) -> str:
@@ -706,43 +672,33 @@ def _validate_assigned_task(task_id, payload) -> str:
 async def _run_worker(
     client: httpx.AsyncClient,
     acceptor_url: str,
-    worker_id: str,
-    spawn_payload: dict | None,
-    assigned_task_id: str | None,
+    assigned_payload: dict,
+    assigned_task_id: str,
 ) -> dict:
     _validate_gateway_url(acceptor_url)
     if not os.environ.get("TASK_CAPABILITY"):
         raise ValueError("task-capability-required")
-    _reject_secret_content(json.dumps(spawn_payload))
+    _reject_secret_content(json.dumps(assigned_payload))
     headers = {
         "Content-Type": "application/json",
         "Authorization": "Bearer " + os.environ["TASK_CAPABILITY"],
     }
-    assigned_attempt = None
-    if assigned_task_id is not None:
-        attempt_text = os.environ.get("TASK_ATTEMPT", "1")
-        if not re.fullmatch(r"[1-8]", attempt_text):
-            raise ValueError("assigned-task-attempt-invalid")
-        assigned_attempt = int(attempt_text)
+    attempt_text = os.environ.get("TASK_ATTEMPT", "1")
+    if not re.fullmatch(r"[1-8]", attempt_text):
+        raise ValueError("assigned-task-attempt-invalid")
+    assigned_attempt = int(attempt_text)
     job_start = time.monotonic()
     ACTIVE_JOBS.labels(role=_worker_role()).inc()
     try:
-        return await _execute_task(client, headers, acceptor_url, worker_id, spawn_payload, assigned_task_id,
-                       assigned_attempt, job_start)
+        return await _execute_task(
+            client, headers, acceptor_url, assigned_payload, assigned_task_id,
+            assigned_attempt, job_start)
     finally:
         ACTIVE_JOBS.labels(role=_worker_role()).dec()
 
 
-async def _execute_task(client, headers, acceptor_url, worker_id, spawn_payload, assigned_task_id, assigned_attempt, job_start):
-    if assigned_task_id is not None:
-        task_id = assigned_task_id
-        logger.info("Task assigned: %s", task_id)
-    else:
-        task_id = await _spawn_and_poll(client, headers, acceptor_url, worker_id, spawn_payload)
-        if isinstance(task_id, dict):
-            return task_id
-
-    payload = spawn_payload or {}
+async def _execute_task(client, headers, acceptor_url, payload, task_id, assigned_attempt, job_start):
+    logger.info("Task assigned: %s", task_id)
     edits = _extract_edits(payload)
     nested = payload.get("payload", {})
     identity = {"repo": payload.get("repo") or nested.get("repo"),
@@ -786,58 +742,13 @@ async def _execute_task(client, headers, acceptor_url, worker_id, spawn_payload,
         final = {"task_id": task_id, **identity, "status": "candidate_failed", "error": "secret-in-model-context",
              "validation": {"status": "failed"}}
     try:
-        report = {**final, "attempt": assigned_attempt} if assigned_attempt is not None else final
-        await _report_result(client, headers, acceptor_url, task_id, report)
+        await _report_result(
+            client, headers, acceptor_url, task_id,
+            {**final, "attempt": assigned_attempt})
     except (TaskFailure, httpx.HTTPError, ValueError):
         final = {**final, "error": "result-report-failed", "report_failed": True}
     await _record_worker_metrics(task_id, final, len(changed), job_start)
     return final
-
-
-async def _spawn_and_poll(client, headers, acceptor_url, worker_id, spawn_payload):
-
-    # 1) spawn
-    spawn_resp = await client.post(
-        f"{acceptor_url}/api/v1/tasks/spawn",
-        headers=headers,
-        json={"worker_id": worker_id, "payload": spawn_payload or {}},
-    )
-    if spawn_resp.status_code != 202:
-        logger.warning("Spawn rejected with HTTP %s", spawn_resp.status_code)
-        result = _failure_result(
-            "spawn",
-            f"Spawn failed with status {spawn_resp.status_code}: {spawn_resp.text[:500]}",
-        )
-        return result
-
-    task_id = _extract_task_id(spawn_resp.content)
-    logger.info("Task spawned: %s", task_id)
-
-    # 2) poll
-    poll_deadline = asyncio.get_running_loop().time() + POLL_TIMEOUT
-    status_resp = None
-    while True:
-        resp = await client.get(
-            f"{acceptor_url}/api/v1/tasks/{task_id}",
-            headers=headers,
-        )
-        if resp.status_code == 200:
-            state = resp.json()
-            if state.get("status") in ("completed", "failed"):
-                return state.get("result") or _failure_result(task_id, "Task already terminal.")
-            logger.info("Task %s ready (HTTP 200)", task_id)
-            status_resp = resp
-            break
-        await asyncio.sleep(1.0)
-        if asyncio.get_running_loop().time() > poll_deadline:
-            logger.warning("Poll timed out before result for task %s", task_id)
-            break
-
-    if status_resp is None:
-        result = _failure_result(task_id, "Poll timed out before result was ready.")
-        return result
-
-    return task_id
 
 
 async def _report_result(
@@ -898,28 +809,24 @@ async def serve_healthz() -> None:
 # --------------------------------------------------------------------------- #
 
 async def main_async(
-    worker_id: str | None = None,
     acceptor_url: str | None = None,
-    spawn_payload: dict | None = None,
+    assigned_payload: dict | None = None,
 ) -> dict:
     acceptor_url = acceptor_url or os.environ.get("ACCEPTOR_URL", DEFAULT_ACCEPTOR_URL)
-    worker_id = worker_id or os.environ.get("WORKER_ID", "worker")
-    logger.info("Worker %s starting", worker_id)
+    logger.info("Worker starting")
     assigned_task_id = os.environ.get("ASSIGNED_TASK_ID")
-    assigned_payload = os.environ.get("ASSIGNED_TASK_PAYLOAD")
-    if assigned_task_id is not None or assigned_payload is not None:
-        if assigned_task_id is None or assigned_payload is None:
-            raise ValueError("assigned-task-id-and-payload-required")
-        if spawn_payload is not None:
+    assigned_payload_json = os.environ.get("ASSIGNED_TASK_PAYLOAD")
+    if assigned_task_id is None:
+        raise ValueError("gateway-assignment-required")
+    if assigned_payload_json is not None:
+        if assigned_payload is not None:
             raise ValueError("assigned-task-payload-conflict")
         try:
-            spawn_payload = json.loads(assigned_payload)
+            assigned_payload = json.loads(assigned_payload_json)
         except json.JSONDecodeError as exc:
             raise ValueError("invalid-assigned-task-json") from exc
-        assigned_task_id = _validate_assigned_task(assigned_task_id, spawn_payload)
-        final = await run_worker(acceptor_url, worker_id, spawn_payload, assigned_task_id=assigned_task_id)
-    else:
-        final = await run_worker(acceptor_url, worker_id, spawn_payload or {})
+    assigned_task_id = _validate_assigned_task(assigned_task_id, assigned_payload)
+    final = await run_worker(acceptor_url, assigned_payload, assigned_task_id)
     logger.info("Worker finished task=%s status=%s report_failed=%s", final.get("task_id"), final.get("status"), final.get("report_failed", False))
     return final
 

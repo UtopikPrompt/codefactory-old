@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from pathlib import PurePosixPath
 
-from gateway_broker import GatewayBroker, broker_authorization
+from gateway_broker import BrokerError, GatewayBroker, broker_authorization
 from task_runtime import validate_task_id
 
 DOCUMENTATION_ROOT_FILES = {"README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "CODE_OF_CONDUCT.md"}
@@ -26,10 +26,11 @@ def is_documentation_path(path):
 
 
 class AppGitHub:
-    def __init__(self, task, runtime, github_request, opener):
+    def __init__(self, task, runtime, github_request, opener, purpose="read"):
         validate_task_id(task.get("task_id"))
         self.task, self.runtime = task, runtime or {}
         self.github_request, self.opener = github_request, opener
+        self.purpose = purpose
         self.token, self.expires_at = "", 0
 
     def __call__(self, method, repo, path, body=None):
@@ -37,13 +38,23 @@ class AppGitHub:
             raise RuntimeError("repository-mismatch")
         if self.expires_at <= time.time() + 60:
             self.refresh()
+        if self.purpose == "publish" and method != "GET":
+            try:
+                self.broker.authorize_publication(self.task, self.task["claim_owner"])
+            except BrokerError as error:
+                if "issue-not-ready" in str(error):
+                    raise RuntimeError("ready-revoked") from None
+                if "quality-verdict-required" in str(error):
+                    raise RuntimeError("quality-verdict-required") from None
+                raise RuntimeError("publication-authorization-unavailable") from None
         return self.github_request(method, repo, path, body, token=self.token)
 
     def refresh(self):
         try:
             base = self.runtime.get("acceptor_url", os.environ.get("ACCEPTOR_URL", ""))
-            broker = GatewayBroker(base, self.opener)
-            credential = broker.repository_broker(self.task, self.task["claim_owner"])
+            self.broker = GatewayBroker(base, self.opener)
+            credential = self.broker.repository_broker(
+                self.task, self.task["claim_owner"], purpose=self.purpose)
             token, expires = credential["token"], credential["expires_at"]
             if (credential["repo"].lower() != self.task["repo"].lower() or not isinstance(token, str) or not token
                     or len(token) > 4096 or any(char.isspace() for char in token)

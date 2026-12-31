@@ -2,7 +2,7 @@
 
 ## Status terms
 
-- **CURRENT:** behavior visible in the clean task-authority v2 source.
+- **CURRENT:** behavior visible in the gateway task-authority v7 source.
 - **TARGET:** approved architectural direction not present in source.
 - **UNKNOWN:** live deployment, image, credential, or cross-service behavior not
   established by local source.
@@ -10,11 +10,13 @@
 The capability flow described below is **CURRENT source**; it is not evidence
 that a deployment or released image contains it.
 
-GitHub App installation tokens are the only supported repository credentials.
-GitHub Actions submits work using OIDC; interactive submissions require a GitHub
-App user access token verified by the gateway, in addition to management login
-and its distinct service token. There is no auth-mode
-switch, source PAT intake, shared workflow gateway token, or credential fallback.
+GitHub App installation tokens are the only supported repository credentials
+for issue validation and execution. GitHub Actions and the Management UI can
+trigger a read-only GitHub Projects GraphQL poll; the resulting Project `Ready`
+state, not a caller-supplied issue number, admits work. The Project GraphQL token
+is a separate read-only credential. There is no auth-mode switch, direct task
+submission, source PAT intake, shared workflow gateway token, or credential
+fallback.
 
 This is a local implementation change, not a deployment or credential rotation.
 Treat any previously exposed PAT as compromised: its owner must revoke/replace it
@@ -38,18 +40,22 @@ Before a separately authorized rollout:
    must never receive the PEM. Restrict Secret/RBAC access and backups, namespace
    workload creation, and enable encryption at rest.
 3. Set the App ID and Actions audience. Configure `githubAuth.workflowPolicy`
-   with the protected branch, workflow path, and allowed events. Empty or omitted
+   with the protected branch, canonical workflow path, and
+   `workflow_dispatch` only. Empty or omitted
    `githubAuth.repositories` enables dynamic access through verified App
    installations. An optional nonempty list remains an additional restriction,
    including its immutable repository/owner/installation IDs and exact bindings.
    A restriction denial never falls back to dynamic access. Protect the configured
    branch and workflow files in every installed repository.
-4. If management is enabled, provision a separate random service-token Secret,
-   at least 32 characters without whitespace.
-   Only gateway and management reference it. Preserve human Basic/OIDC login;
-   neither login method proves GitHub repository access. Enable GitHub App user
-   authorization as described below before using interactive submissions.
-5. In each source repository install the canonical
+4. Configure `githubProjects.projectId` and `statusFieldId` from the
+   Issue-Manager-selected Project. Provision the `githubProjectsToken` Secret
+   with read-only access to that Project and its issue content. Only the gateway
+   references this token; no GraphQL mutation is issued.
+5. If management is enabled, provision a separate random service-token Secret,
+   at least 32 characters without whitespace. Only gateway and management
+   reference it. Preserve human Basic/OIDC login; management identity is
+   distinct from Project authority.
+6. In the scheduler/source repository install the canonical
    [drain workflow](../../.github/workflows/drain.yaml) through a separately
    authorized remote change. It sets the public gateway URL
    `https://codefactory.utopiklab.com` and audience
@@ -61,31 +67,30 @@ Use the single [orchestrator example](../../helm/orchestrator/example.values.yam
 replacing its illustrative App ID and audience. Secret names/keys are chart defaults;
 override them in the ignored `helm/orchestrator/local.values.yaml` only when needed.
 Provision every referenced Secret out of band. App-key and supervisor-token refs
-are always required; management refs are required when management or its OAuth
-integration is enabled. Image-pull Secrets are required in both namespaces.
+are always required; the Project read token is required when Ready polling is
+enabled, and the management service-token ref is required when management is
+enabled. Image-pull Secrets are required in both namespaces.
 The deploy script checks each rendered Secret name, type, and required data key
 before either chart upgrade begins. It never creates Secrets or receives their
 contents.
 
-## Dynamic Authorization
+## Ready Reconciliation Credentials
 
-Interactive submission and retry require a GitHub App user token. The gateway
-calls `/user`, verifies a real GitHub user, verifies that the user's App
-installations include this App's repository installation, and requires live
-repository `permissions.push`. Client-supplied login, IDs, or permissions are
-not accepted. The App must independently have access to the repository.
-GitHub API failures, revocation, forks, archived repositories, and suspended or
-all-repository installations fail closed. Installation discovery uses the
-App-authenticated repository installation endpoint; repository and owner IDs
-come from GitHub, not request bodies.
+The Issue Manager owns the selected Project, status field, and who may set or
+revoke `Ready`. CodeFactory stores those opaque IDs in `githubProjects` and
+uses `secretRefs.githubProjectsToken` only for GitHub GraphQL reads. Grant the
+least access that can read the selected Project, its items, and issue content.
+The adapter sends query operations only; CodeFactory does not write, set, or
+revoke Project status.
 
 Actions identity is **not human authorization**. The gateway verifies GitHub's
 issuer, audience, signature and token times, exact workflow/ref/subject/event,
-repository and owner IDs, and App access. Shared policy permits only `issues`
-and `workflow_dispatch`; pull requests, `pull_request_target`, arbitrary workflow
-paths, and forks are denied. Treat the configured workflow and protected branch
-as trusted automation: the canonical issue workflow can process issues opened
-by outside contributors. OIDC does not prove the issue author's write access.
+repository and owner IDs, and App access. The shared policy accepts only
+`workflow_dispatch`; issue events, pull requests, `pull_request_target`,
+arbitrary workflow paths, and forks are denied. Management requests use the
+separate service token and do not supply issue identity or GitHub credentials.
+The management UI only triggers a Project poll; it cannot manually admit a
+repository/issue pair.
 
 ```yaml
 githubAuth:
@@ -93,57 +98,20 @@ githubAuth:
    workflowPolicy:
       ref: refs/heads/main
       workflow: .github/workflows/drain.yaml
-      events: [issues, workflow_dispatch]
+      events: [workflow_dispatch]
    repositories: []
+
+githubProjects:
+   projectId: <Issue-Manager-selected-Project-ID>
+   statusFieldId: <Issue-Manager-selected-status-field-ID>
 ```
 
 Execution still uses fresh, short-lived installation tokens with exactly one
 repository ID and explicit read or write permissions. Installation and repository
-access are revalidated during credential renewal. User tokens are never stored
-in task records, sent to workers, or used as execution credentials. User access
-is rechecked at submission/retry, not continuously after acceptance.
-
-## Interactive GitHub Login
-
-In the **same GitHub App**, enable user authorization and expiring user access
-tokens. Register the exact callback
-`<management.publicOrigin>/auth` and provision its
-OAuth client secret out of band in an external Kubernetes Secret. Set:
-
-```yaml
-management:
-   github:
-      clientId: "" # Set the App's OAuth client ID, not its numeric App ID.
-
-secretRefs:
-   managementGithubClientSecret:
-      name: <pre-provisioned-secret-name>
-      key: client-secret
-```
-
-The client secret is referenced only by management, never by gateway or workers.
-Do not place its contents in tracked values. Management can still show status
-without OAuth setup, but interactive submissions fail closed until configured
-and connected. Use **Connect GitHub** in the task dialog; a dynamic configuration
-accepts an owner/repository name and authorizes it at the gateway.
-
-The server exchanges the one-use authorization code with state, a browser-bound
-cookie, PKCE, and the authenticated management subject. The browser receives
-only an opaque Secure/HttpOnly/SameSite session cookie, never an access or refresh
-token. Sessions last at most one hour (or the grant's shorter lifetime); refresh
-tokens are not retained. Disconnect removes the local session, not the GitHub
-App authorization. Revoke that separately in GitHub if necessary.
-
-Sessions and pending login state are process-local and bounded. Keep one
-management process/replica; restarts require reconnection. Shared durable session
-storage is not implemented. HTTPS is required. A generic OIDC proxy must preserve
-the same verified subject across login start and callback. Management OIDC's
-audience is independent of `githubAuth.audience`, which remains required for
-Actions. Configure the real audience in local values; empty repositories no
-longer require fabricated repository IDs, but an empty audience is still invalid.
-Ensure ingress/proxy logs redact callback queries; the management container
-already disables access logs. No live GitHub App, Secret, or deployment setup
-is performed by this change.
+access are revalidated during admission and credential renewal. The Project
+GraphQL token is never stored in task records or sent to workers. The gateway
+poller runs at `githubProjects.pollIntervalSeconds` (default 60 seconds) when
+Project IDs and the read token are configured.
 
 ## Breaking Rollout
 
@@ -174,9 +142,9 @@ out-of-band operator responsibility.
 |---|---|---|
 | Repository access | `githubAuth` shared policy and `secretRefs.githubAppKey` | Gateway mounts the externally provisioned App PEM and mints repository-scoped installation tokens |
 | Task capability signing | `secretRefs.taskCapability` | Supervisor mounts the external 3072-bit RSA private key; gateway mounts only the public key |
-| Interactive GitHub identity | `management.github` OAuth client and external client-secret reference | Management keeps user tokens server-side; gateway verifies live access |
-| Actions submission | Runner-issued OIDC JWT | Gateway verifies identity and repository binding |
-| Management submission/status | `secretRefs.managementServiceToken` | Management and gateway only |
+| Project status reads | `secretRefs.githubProjectsToken` and configured Project/field IDs | Gateway GraphQL query client only; no Project mutations |
+| Actions reconciliation/retry | Runner-issued OIDC JWT | Gateway verifies workflow and repository binding |
+| Management reconciliation/status | `secretRefs.managementServiceToken` | Management and gateway only |
 | GHCR image pulls | `imagePullSecrets` in each namespace | Kubelet only; pull Secret is externally provisioned |
 | Models | Optional `secretRefs.openaiApiKey` and `secretRefs.coderApiKey` | Respective model clients |
 | Human management login | `secretRefs.managementAdminPassword` or `management.oidc` | Management only |
@@ -232,19 +200,19 @@ their current live procedure is **UNKNOWN** in this source workspace.
 |---|---|---|---|
 | `codefactory-ghcr-pull` | `inference`, `orchestrator` | `.dockerconfigjson` | GHCR image pulls; type `kubernetes.io/dockerconfigjson` |
 | `codefactory-github-app-key` | `orchestrator` | `private-key.pem` | GitHub App PEM; mounted only by gateway |
+| `codefactory-github-projects-token` | `orchestrator` | `token` | Read-only GraphQL access to the Issue-Manager-selected Project |
 | `codefactory-task-capability` | `orchestrator` | `private-key.pem`, `public-key.pem` | External 3072-bit RSA task-capability key pair; private key to supervisor only, public key to gateway only |
 | `codefactory-management-service` | `orchestrator` | `token` | Management/gateway service token when management is enabled |
 | `codefactory-management-admin-password` | `orchestrator` | `password` | Human admin login when admin auth is enabled |
 | configured model-key Secret | `orchestrator` | `api-key` | Optional OpenAI/coder endpoint credentials |
-| configured OAuth client Secret | `orchestrator` | `client-secret` | Optional management GitHub OAuth |
 
 Secret names and key identifiers live in chart defaults. Operator-local
 nonsecret overrides must not contain credential material. Do not put credentials
 in command arguments, shell history, tracked files, or logs. Use a
 read-packages-only GHCR token, the intended GitHub App PEM, the external
 task-capability key pair, a valid management service credential, and a valid
-management admin password. Optional model/OAuth values remain separate and may
-be omitted only when their integrations are disabled.
+management admin password. Project access and model keys remain separate;
+the Project token may be omitted only while Ready reconciliation is disabled.
 
 An authorized Infra procedure must verify each rendered Secret name, type, and
 required data key without reading or printing Secret values. It must provision
@@ -277,12 +245,14 @@ Explicit policy `sub` values remain in the canonical name-only form; the
 immutable form represents the same binding, not an additional permission.
 Combined workflow/repository policies must satisfy both sets of restrictions.
 
-Management sends identities, never user-supplied repository credentials. Its
-service token is an intentionally trusted operator-service credential with broad
-task status access; repository submission is still bounded by App policy. This
-is not multi-tenant isolation. Separate gateways/namespaces for distinct trust domains.
+Management triggers a Project poll without supplying repository/issue identity
+or GitHub credentials. Its service token is an intentionally trusted
+operator-service credential with broad task status and reconciliation access.
+Ready admission is still bounded by the configured Project and App repository
+policy. This is not multi-tenant isolation. Separate gateways/namespaces for
+distinct trust domains.
 
-**CURRENT:** the gateway owns task-state SQLite v3 and creates no task-specific
+**CURRENT:** the gateway owns task-state SQLite v7 and creates no task-specific
 Secret object. The
 supervisor signs short-lived RS256 `supervisor-broker` JWTs for its control-plane
 requests and a task/attempt-bound RS256 `task-capability` JWT after claiming a
@@ -296,6 +266,13 @@ Routes are deliberately separate:
 - worker credential renewal: `/api/v1/tasks/{task_id}/broker`;
 - worker candidate result: `/api/v1/tasks/{task_id}`;
 - supervisor terminal result: `/api/v1/supervisor/tasks/{task_id}`.
+
+Before creating a worker Job, the supervisor reserves its deterministic name
+through `jobstart`; `joback` confirms the created Job. Ready revocation can
+therefore enqueue deletion even if it races between the Kubernetes create and
+acknowledgment. Pending cancellations are supervisor-authenticated and remain
+pending when Kubernetes denies deletion or when a reserved Job's create outcome
+is still unknown.
 
 The worker broker checks the sealed capability and active task/attempt binding,
 then returns a short-lived, repository-scoped GitHub App installation token.
@@ -342,24 +319,35 @@ explicit local-HTTP opt-in; production broker access still requires HTTPS.
 
 ## Task Lifecycle
 
-HTTP 202 acknowledges a durable queued task, not completion. Catalog/runtime
-pinning and immutable hashed catalogs are unchanged. Duplicate submission
-revalidates repository access but cannot replace the task. Worker candidates
-require the sealed task capability and matching task/repository/issue/attempt;
-only the separately signed supervisor can report terminal completion with a
-human-review PR. The gateway owns task registration and state, not worker
-dispatch or GitHub publication.
+Ready reconciliation returns a poll summary; HTTP 202 on an explicit retry
+acknowledges a durable queued task, not completion. Catalog/runtime pinning and
+immutable hashed catalogs are unchanged. Duplicate Project polls reuse the
+parent task and retain no duplicate snapshot. Worker candidates require the
+sealed task capability and matching task/repository/issue/attempt; only the
+separately signed supervisor can report terminal completion with a human-review
+PR. The gateway owns task registration and state, not worker dispatch or
+GitHub publication.
 
 Task status is `queued`, `running`, `completed`, or `failed`. The gateway DB is
-schema version 2 and fails closed rather than adopting or migrating an older
-database in place. There is no post-task cleanup state, reconciler, or `/sync`
-route.
+schema version 7 and transactionally migrates v3 databases through v4, v5, and v6.
+Older schemas fail closed. Project item observations and Ready-revocation
+cancellation requests are durable; a revoked queued/running task is failed, and
+active worker Jobs are deleted by the supervisor. A DELETE acknowledgement alone
+does not complete cancellation; Job and Pod state must show no active worker.
+The Kubernetes Role requires namespaced Job `delete` and Pod `get`/`list`.
+Retries are rejected until pending cancellation requests reach quiescence.
+Legacy gate records are retained but are not trusted for execution or publication.
+There is no per-task credential cleanup state or `/sync` route.
 
 For a failed task, resolve its cause before intentionally running the source
-workflow with `retry_task_id`. OIDC is bound to the stored repository and the
-workflow run ID is the retry key. Retry creates one new child task while
-preserving history. Running/completed tasks cannot restart; old PAT tasks and
-pre-v2 databases require separate operator reconciliation.
+workflow with `operation=retry` and `retry_task_id`. That operation first polls
+the Project and submits that poll generation with the retry. In one gateway
+transaction, the generation must still be current and the issue must still be
+Ready. OIDC is bound to the workflow repository and the workflow run ID is the
+retry key.
+Retry creates one new child task while preserving history. Running/completed
+tasks cannot restart; old PAT tasks and pre-v2 databases require separate
+operator reconciliation.
 
 `gateway.taskJobTtlSecondsAfterFinished` controls supervisor-created Job retention
 (default 86400, range 1-604800). The suspended seed has no TTL. Finished-Job GC can remove Pods/logs but not gateway DB records.
@@ -367,8 +355,8 @@ No historical Jobs, image pins, catalog hashes, or credentials are migrated here
 
 ## Verification Boundary
 
-Local signed-JWT, mocked App/broker, orchestrator, and Helm checks do not prove
+Local fixture-backed tests, UI builds, and Helm checks do not prove
 live App installation grants, TLS/network reachability, namespace isolation,
 sandbox support, PVC durability, model behavior, or end-to-end PR publication.
 Those are separately authorized deployment acceptance checks. This change does
-not create Apps/Secrets, rotate credentials, restart workloads, or submit work.
+not create Apps/Secrets, rotate credentials, restart workloads, or submit live work.

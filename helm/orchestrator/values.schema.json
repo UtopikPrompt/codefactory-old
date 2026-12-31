@@ -53,11 +53,16 @@
                 "taskCapability",
                 "openaiApiKey",
                 "coderApiKey",
-                "managementAdminPassword",
-                "managementGithubClientSecret"
+                "managementAdminPassword"
             ],
             "properties": {
                 "githubAppKey": {
+                    "$ref": "#/definitions/secretReference"
+                },
+                "githubProjectsToken": {
+                    "$ref": "#/definitions/secretReference"
+                },
+                "githubWebhook": {
                     "$ref": "#/definitions/secretReference"
                 },
                 "managementServiceToken": {
@@ -73,9 +78,6 @@
                     "$ref": "#/definitions/secretReference"
                 },
                 "managementAdminPassword": {
-                    "$ref": "#/definitions/secretReference"
-                },
-                "managementGithubClientSecret": {
                     "$ref": "#/definitions/secretReference"
                 }
             }
@@ -137,10 +139,7 @@
                             "minItems": 1,
                             "uniqueItems": true,
                             "items": {
-                                "enum": [
-                                    "issues",
-                                    "workflow_dispatch"
-                                ]
+                                "const": "workflow_dispatch"
                             }
                         }
                     }
@@ -206,10 +205,7 @@
                                             "pattern": "^repo:[A-Za-z0-9_.-]+@[1-9][0-9]*/[A-Za-z0-9_.-]+@[1-9][0-9]*:ref:refs/heads/[^\\s]+$"
                                         },
                                         "event_name": {
-                                            "enum": [
-                                                "issues",
-                                                "workflow_dispatch"
-                                            ]
+                                            "const": "workflow_dispatch"
                                         }
                                     }
                                 }
@@ -236,24 +232,105 @@
                 }
             ]
         },
+        "githubProjects": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "projectId": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "statusFieldId": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "pollIntervalSeconds": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 3600
+                }
+            }
+        },
+        "githubWebhook": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "ingress": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "host": {
+                            "type": "string",
+                            "maxLength": 253,
+                            "pattern": "^$|^[A-Za-z0-9.-]+$"
+                        },
+                        "tlsTermination": {
+                            "enum": [
+                                "internal",
+                                "external"
+                            ]
+                        },
+                        "tlsSecretName": {
+                            "type": "string",
+                            "maxLength": 253,
+                            "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                        }
+                    }
+                }
+            },
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "ingress": {
+                                "properties": {
+                                    "enabled": {
+                                        "const": true
+                                    }
+                                },
+                                "required": [
+                                    "enabled"
+                                ]
+                            }
+                        },
+                        "required": [
+                            "ingress"
+                        ]
+                    },
+                    "then": {
+                        "required": [
+                            "enabled",
+                            "ingress"
+                        ],
+                        "properties": {
+                            "enabled": {
+                                "const": true
+                            },
+                            "ingress": {
+                                "properties": {
+                                    "host": {
+                                        "minLength": 1
+                                    },
+                                    "tlsSecretName": {
+                                        "minLength": 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        },
         "management": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "github": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "clientId"
-                    ],
-                    "properties": {
-                        "clientId": {
-                            "type": "string",
-                            "maxLength": 256,
-                            "pattern": "^[A-Za-z0-9_.-]*$"
-                        }
-                    }
-                },
                 "enabled": {
                     "type": "boolean"
                 },
@@ -933,6 +1010,43 @@
         {
             "if": {
                 "properties": {
+                    "githubWebhook": {
+                        "properties": {
+                            "enabled": {
+                                "const": true
+                            }
+                        },
+                        "required": [
+                            "enabled"
+                        ]
+                    }
+                },
+                "required": [
+                    "githubWebhook"
+                ]
+            },
+            "then": {
+                "properties": {
+                    "secretRefs": {
+                        "properties": {
+                            "githubWebhook": {
+                                "properties": {
+                                    "name": {
+                                        "minLength": 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "required": [
+                    "secretRefs"
+                ]
+            }
+        },
+        {
+            "if": {
+                "properties": {
                     "management": {
                         "properties": {
                             "enabled": {
@@ -991,50 +1105,6 @@
                     "secretRefs": {
                         "properties": {
                             "managementAdminPassword": {
-                                "properties": {
-                                    "name": {
-                                        "minLength": 1
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                "required": [
-                    "secretRefs"
-                ]
-            }
-        },
-        {
-            "if": {
-                "properties": {
-                    "management": {
-                        "properties": {
-                            "github": {
-                                "properties": {
-                                    "clientId": {
-                                        "minLength": 1
-                                    }
-                                },
-                                "required": [
-                                    "clientId"
-                                ]
-                            }
-                        },
-                        "required": [
-                            "github"
-                        ]
-                    }
-                },
-                "required": [
-                    "management"
-                ]
-            },
-            "then": {
-                "properties": {
-                    "secretRefs": {
-                        "properties": {
-                            "managementGithubClientSecret": {
                                 "properties": {
                                     "name": {
                                         "minLength": 1

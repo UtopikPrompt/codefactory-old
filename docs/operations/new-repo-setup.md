@@ -4,20 +4,23 @@
 **TARGET** is a future contract; **UNKNOWN** means this update has no live-runtime
 evidence. A released image or deployment is not implied.
 
-**TL;DR:** Register selected repositories in GitHub App policy; source workflows submit with Actions OIDC.
-The workflow below only sends metadata; an HTTP 202 is not proof of implementation.
+**TL;DR:** Configure the read-only Project GraphQL access and repository policy;
+Actions uses OIDC to request a Ready reconciliation or an explicit failed-task retry.
+An HTTP response is not proof of live implementation.
 Follow [credential separation and migration](credential-separation.md) before rollout.
 
 ## Issue Execution Contract
 
-The implemented path is GitHub Actions issue intake using OIDC -> durable task
-database -> resident LangGraph workflow -> GitHub branch/PR and configured reviewer
-request. This is a bounded pipeline, not a general autonomous shell agent. The
-workflow handles issue `opened`, `reopened`, and `assigned` events, excluding pull
-requests; it skips intake only when the issue has a label named exactly `done`.
-Gateway validation assigns role `doc` when the issue has a `Documentation` label
-(case-insensitive), otherwise `coder`; callers cannot select the role. These are
-the current label semantics, not label synchronization.
+The source path is a manually dispatched GitHub Actions OIDC Ready poll ->
+read-only GitHub Projects GraphQL -> durable task database -> resident
+LangGraph workflow -> GitHub branch/PR and configured reviewer request. Issue
+`opened`, `reopened`, and `assigned` events do not spawn tasks. The workflow
+accepts `reconcile_ready` or `retry`. The gateway automatically polls the
+configured Project at `githubProjects.pollIntervalSeconds` (default 60 seconds);
+manual reconciliation remains available for an immediate poll.
+Gateway validation assigns role `doc` when an issue has a `Documentation`
+label (case-insensitive), otherwise `coder`; callers cannot choose the role.
+Labels do not determine Ready eligibility.
 
 **CURRENT:** task terminal state is the task DB `completed` or `failed` status.
 There is no `synced` lifecycle or credential-cleanup phase. The current path has
@@ -30,10 +33,20 @@ This source documentation does not establish a live issue-to-PR runtime run.
 ### Required Configuration
 
 Configure `githubAuth` with the App ID, external private-key Secret reference,
-audience, immutable repository/owner/installation IDs, and exact workflow bindings.
-Repository access uses scoped, renewable App installation tokens only. Actions
-OIDC authorizes submission for its bound repository; management uses a distinct
-service credential and the same policies. See the setup guide for operator steps.
+audience, immutable repository/owner/installation IDs, and an exact
+`workflow_dispatch` binding for `.github/workflows/drain.yaml`.
+Configure `githubProjects.projectId` and `githubProjects.statusFieldId` with the
+Issue Manager-selected Project and its single-select status field. The
+`secretRefs.githubProjectsToken` Secret must contain a token authorized to read
+that Project and its issue content; grant read access only. CodeFactory sends
+GraphQL queries, never Project mutations, and never sets or revokes `Ready`.
+The Issue Manager retains ownership of Project selection and setter/revoker
+authority.
+
+Actions OIDC authorizes the workflow dispatch. Gateway GitHub App installation
+tokens remain repository-scoped and read-only for admission validation.
+Project/repository selection and permissions must be provisioned by the
+authorized operator before the workflow can reconcile items.
 
 With `worker.repoPolicies: {}`, the worker discovers Python source files and pytest
 test files after fetching the authenticated snapshot. It chooses bounded source/test
@@ -87,8 +100,7 @@ installation tokens through `/api/v1/tasks/{task_id}/broker`.
 URLs, policy, issue text, or repository context.
 Use repository-scoped GitHub permissions for contents, pull requests, and issues.
 The `Documentation` label selects the `doc` role; other issues use `coder`.
-The Actions intake skips only the exact lowercase `done` label. No `queued`,
-`done`, or `failed` label synchronization is implemented.
+No `queued`, `done`, or `failed` label synchronization is implemented.
 
 New gateway/supervisor/worker/management images must be built and selected explicitly before deploying this
 implementation. Existing image pins are intentionally unchanged. The worker image
@@ -103,30 +115,33 @@ shares the kernel and is not a substitute for VM isolation against hostile kerne
 
 ### Input, Results, And Replay
 
-`POST /api/v1/tasks/spawn` accepts the drain envelope (`name`, `ref`, `payload` with
-`repo` and positive integer `issue_number`) or flat `repo`/`issue_number`. Optional
-input `task_id` is rejected; the gateway assigns the opaque identifier. Conflicting nested/top-level identities
-are rejected. Caller-provided titles, URLs, refs, and default branches are not trusted
-for implementation: the worker fetches the issue and actual default-branch commit
-from `api.github.com`. Each assigned Job has one completion and an isolated temporary
-workspace; it never respawns. Tokens stay in HTTP headers, outside prompts and validation.
+`POST /api/v1/projects/ready/reconcile` accepts only `{}`. The gateway reads every
+item from the configured GitHub Project over GraphQL, validates Ready against the
+configured single-select status field, and atomically records snapshots plus any
+new parent task. The previous public `/api/v1/tasks/spawn` intake is retired and
+returns 404; an issue number or management submission cannot bypass Project Ready.
+The `/api/v1/tasks/{task_id}/retry` route remains for explicit failed-task retries.
+Caller-provided titles, URLs, refs, and default branches are not trusted for
+implementation: the worker fetches the issue and actual default-branch commit from
+`api.github.com`. Each assigned Job has one completion and an isolated workspace;
+workers cannot create tasks or respawn.
 
-The response contains an opaque `task_id`. Clients must retain the exact value:
+Task lookup and the Management Ready button use the management service credential.
+GitHub Actions reconciliation and retry use a verified, repository-bound OIDC JWT.
+Worker broker/result requests use the supervisor-signed task capability and matching
+task, repository, issue, and attempt binding. Exact opaque task identifiers do not
+alias issue numbers or repository-qualified issue lookups. GET returns recorded
+`queued`, `running`, `completed`, or `failed` state, stored result and Job metadata.
+`running` means dispatched, not a verified Kubernetes pod phase.
+
+The result route is:
 
 ```text
 GET  /api/v1/tasks/3f6c8e2a4d9b4f7ca1e5067b92d8c401
 POST /api/v1/tasks/3f6c8e2a4d9b4f7ca1e5067b92d8c401
 ```
 
-Task lookup requires the management service credential; Actions intake and retry
-require `Authorization: Bearer <verified-actions-oidc-jwt>`. Management intake uses
-its separate service credential and an authorized repository identity. Worker
-broker/result requests use the supervisor-signed task capability and matching
-task, repository, issue, and attempt binding. Exact opaque
-task identifiers do not alias issue numbers or repository-qualified issue lookups.
-GET returns the recorded `queued`, `running`, `completed`, or `failed` state, stored
-result and Job metadata. `running` means dispatched, not a
-verified Kubernetes pod phase. A worker candidate result must contain matching
+A worker candidate result must contain matching
 `task_id`, `repo`, issue number, attempt, and `candidate` or `candidate_failed`
 status. A successful candidate needs a nonempty patch. The supervisor separately
 reports terminal `completed` or `failed` through the signed supervisor route;
@@ -135,24 +150,50 @@ the sealed Bearer task capability through the result route. Reports return 200
 only after persistence. The worker retries delivery and exits unsuccessfully if persistence is not
 acknowledged; an old generic 202 response is not treated as success.
 
-SQLite v3 uses `TASK_DB_PATH` (chart path `/data/tasks/tasks-v3.sqlite3`),
+SQLite v7 uses `TASK_DB_PATH` (chart path `/data/tasks/tasks-v3.sqlite3`),
 `journal_mode=DELETE`,
 and transactional claims. Helm mounts a ReadWriteOnce PVC and uses one gateway replica
 with Recreate; use local/block-backed storage with SQLite-compatible locking, not an
 unsuitable shared network filesystem. Follow the [safe SQLite backup procedure](multi-repository-migration-plan.md#secrets-state-and-cutover-procedure).
+Version 3 databases migrate transactionally through v4, v5, v6, and v7; pre-v3 databases
+still fail closed. Existing gate records from before the v5 gate contract remain
+auditable but are not accepted for execution or publication.
+The v6-to-v7 migration removes caller-supplied feedback disposition records and
+the unused module registry after preserving their references/configuration digests
+in the audit ledger; raw summaries are not copied. No live comment ingestion or
+module-adapter registration is implied.
 Terminal results are immutable: identical repeated reports are accepted, conflicting
 reports return 409.
-Duplicate issue intake reuses the recorded task without launching another worker.
+Duplicate Ready reconciliation reuses the recorded task without creating another
+parent. Reopened or materially changed issues retain a new snapshot linked to the
+same task; they do not create a second parent.
 A failed task replay returns 409; it does not silently start another attempt.
-This version does not provide automatic new attempts after an issue is reopened.
-Use the workflow's manual `retry_task_id` action for an intentional new attempt,
-as described in [task lifecycle](credential-separation.md#task-lifecycle).
+The supervisor persists a plan and keeps its task queued until a Preflight
+`ACCEPT` matches that plan digest; no verdict is synthesized when no evaluator
+is configured. The Judge records patch-bound Quality evidence, and the gateway
+will not issue a publishing token or accept completion without matching `PASS`.
+After a successful Project poll observes Ready revocation/removal, queued/running
+tasks are failed with an auditable `ready-revoked` event. Running tasks create a
+durable cancellation request; the supervisor requests Job deletion and checks
+the Job and matching Pods until the Job is absent or terminating with no active
+Pods. A successful DELETE response alone does not complete cancellation, and
+retry admission remains blocked while cancellation is pending. The supervisor's
+Kubernetes Role therefore requires namespaced Job `delete` and Pod `get`/`list`
+in addition to Job `get`, `list`, and `create`. A missing supervisor, denied
+access, or active Pod leaves the request pending and must not be reported as
+quiesced. Polling detects upstream revocation on its configured interval
+(60 seconds by default).
+The workflow's manual `retry` operation first performs a fresh Project poll and
+passes that poll generation with the retry request. The gateway transactionally
+checks that this is still the persisted generation and the issue is still Ready;
+a superseded or stale generation cannot create a retry. See
+[task lifecycle](credential-separation.md#task-lifecycle).
 
 Terminal worker and supervisor results are persisted directly in gateway-owned
-task-state v3. There is no post-result credential cleanup or label/comment
+task-state v7. There is no post-result credential cleanup or label/comment
 projection. The task capability expires by JWT lifetime, while GitHub installation
-tokens retain GitHub's independent expiry. Partial-restore ownership and v2 DB
-replacement are described in the migration guide.
+tokens retain GitHub's independent expiry. Partial-restore ownership, older
+database replacement, and the v3-to-v7 migrations are described in the migration guide.
 
 Supervisor dispatch failures follow the signed transition and terminal-result path;
 the supervisor owns Job creation, not intake. A worker killed before reporting
@@ -223,7 +264,8 @@ The canonical workflow sets public, literal step environment values:
 
 No Actions URL secret or audience variable is required. After completing App/policy
 setup, verify that `githubAuth.audience` matches the workflow audience exactly.
-The workflow appends `/api/v1/tasks/spawn` to the HTTPS base URL.
+The workflow selects `/api/v1/projects/ready/reconcile` for `reconcile_ready`
+or the failed task's `/retry` endpoint for `retry`.
 No source PAT, shared gateway token, or auth-mode variable is supported.
 Missing OIDC setup fails closed.
 Do not print request headers or dump Kubernetes Secrets. Existing PAT tasks and stale
@@ -233,25 +275,29 @@ private values require separate operator reconciliation before rollout.
 
 ## Step 3: Deployment Acceptance
 
-After separately authorized image build/deployment and policy setup, an issue event
-can trigger intake. PR-only events are not supported as implementation requests.
+After separately authorized image build/deployment and Project/access setup,
+manually dispatch the workflow with `operation=reconcile_ready` to poll the
+configured Project immediately. The gateway poller also reads the Project at
+its configured interval. The workflow no longer reacts to issue lifecycle events.
 
 Check the workflow run:
 - Go to **Actions** tab on the repo
 - Click **Send to Orchestrator** workflow
 - View run logs
 
-An accepted response has this shape (the ID is opaque):
+The reconciliation response reports the Project ID, poll generation, and
+counts of seen/Ready/removed items and admitted/reused tasks. It does not expose
+issue text or credentials. For a retry, the response contains the opaque task ID:
 ```
 {"task_id":"3f6c8e2a4d9b4f7ca1e5067b92d8c401","status":"queued","repo":"owner/repository"}
 ```
 
 Retain the task ID and check authenticated task GET state. Only a recorded
 `completed` result with a PR link establishes the intended terminal workflow;
-intake acceptance alone does not. Local implementation verification does
-not perform this live step. Reopened failed issues reuse the failed task; they do
-not automatically start a fresh attempt. After resolving the failure, use
-**Run workflow** with that failed task's ID to retry.
+reconciliation acceptance alone does not. Local implementation verification
+does not perform this live step. Reopened failed issues reuse the same failed
+task; they do not automatically start a fresh attempt. After resolving the
+failure, choose `retry` and provide that failed task's ID.
 
 ---
 

@@ -2,8 +2,9 @@
 
 **Status:** **HISTORICAL/SUPERSEDED**. Approved for validation on 2026-10-10;
 retained for architectural history, not as the current API or runtime contract.
-**CURRENT source:** gateway-owned task v2 uses a gateway DB,
-supervisor-signed RS256 task capabilities, and separate supervisor/worker routes.
+**CURRENT source:** gateway-owned task v7 uses a gateway DB,
+read-only GitHub Projects Ready reconciliation, supervisor-signed RS256 task
+capabilities, and separate supervisor/worker routes.
 **TARGET/UNKNOWN:** provider-neutral `github-service` and PR callback behavior are
 not defined by this historical document.
 
@@ -74,22 +75,26 @@ family (Qwen2.5), which keeps the judge's evaluations meaningful.
   work, select worker roles, evaluate candidate outputs and validation
   evidence, decide whether to retry, and control publication through the human
   review gate.
-- **Always-on task gateway (port 8000):** accepts submissions from an external
-  GitHub workflow, authenticates and validates them, registers each task, and
-  hands accepted tasks to the supervisor. It is the task intake and status
-  boundary; it does **not** create worker Jobs or judge worker results.
+- **Always-on task gateway (port 8000):** accepts an authenticated Ready
+  reconciliation request, reads the configured GitHub Project, durably records
+  item snapshots, and admits eligible issues through the task store. It is the
+  task intake and status boundary; it does **not** create worker Jobs or judge
+  worker results.
 
 ```mermaid
 sequenceDiagram
     participant GH as GitHub Actions
+    participant P as configured GitHub Project
     participant GW as gateway :8000
     participant S as CPU supervisor (uses P40-1 judge endpoint)
     participant K8 as Kubernetes
     participant W as specialized workers
     participant PR as GitHub PR / human reviewer
-    GH->>GW: POST /api/v1/tasks/spawn
-    GW->>GW: authenticate, validate, register task
-    GW-->>GH: 202 Accepted (task accepted, not completed)
+    GH->>GW: POST /api/v1/projects/ready/reconcile (OIDC)
+    GW->>P: read current items/status with GraphQL query
+    P-->>GW: Project item and issue snapshots
+    GW->>GW: persist snapshots, admit one task per Ready issue
+    GW-->>GH: 200 reconciliation summary
     S->>GW: reserve a durable task claim
     S->>S: plan, decompose, select worker roles
     S->>K8: create bounded worker Jobs
@@ -106,18 +111,20 @@ sequenceDiagram
 #### 2.1.1 Task-acceptor API reference
 
 The task gateway is an always-on HTTP service on port **8000**. It is the
-external workflow's persistent intake and status boundary. The gateway
-authenticates and validates submissions, registers accepted tasks, and hands
-them to the supervisor. The supervisor owns planning, worker selection, bounded
-Job dispatch, collection and judgment of candidate results, retries, and the PR
-human gate. A `202 Accepted` response means only that the task was accepted for
-processing; it does not mean the task is complete.
+workflow's persistent intake and status boundary. The gateway authenticates
+poll requests, reads the configured Project, deduplicates Ready issues, and
+hands durable tasks to the supervisor. The supervisor owns planning, worker
+selection, bounded Job dispatch, collection and judgment of candidate results,
+retries, and the PR human gate. A reconciliation response does not mean a task
+is complete; `202 Accepted` on an explicit retry means only that retry was
+accepted for processing.
 
 ##### Endpoints
 
-| Method | Endpoint | CURRENT v2 purpose |
+| Method | Endpoint | CURRENT v7 purpose |
 | --- | --- | --- |
-| `POST` | `/api/v1/tasks/spawn` | Register an OIDC- or management-authorized task in gateway-owned SQLite v3. |
+| `POST` | `/api/v1/projects/ready/reconcile` | OIDC- or management-authorized, read-only GraphQL poll of the configured Project; durably record snapshots and admit Ready issues. |
+| `POST` | `/api/v1/tasks/{task_id}/retry` | Explicitly retry an eligible failed task through the existing task lineage. |
 | `GET` | `/api/v1/tasks/{task_id}` | Read `queued`, `running`, `completed`, or `failed` state and the persisted result. |
 | `POST` | `/api/v1/tasks/{task_id}/broker` | Exchange the active sealed task capability for a read-only repository token. |
 | `POST` | `/api/v1/tasks/{task_id}` | Persist a worker candidate result using the sealed task capability. |
@@ -125,41 +132,39 @@ processing; it does not mean the task is complete.
 
 ##### Authentication
 
-Actions task submission and retry require a verified, repository-bound OIDC JWT:
+Actions Ready reconciliation and retry require a verified, repository-bound
+OIDC JWT:
 
 ```
 Authorization: Bearer <actions-oidc-jwt>
 ```
 
 Repository access uses GitHub App installation tokens only. Exact workflow and
-immutable repository bindings authorize submission. Management uses a distinct
-service token for policy-approved identities and task status, never repository PATs.
+immutable repository bindings authorize the workflow. Management uses a distinct
+service token to trigger the read-only reconciliation and read task status, never
+repository PATs.
 See [credential separation](../operations/credential-separation.md).
 
-##### Request payload — task registration
+##### Request payload — Ready reconciliation
 
-The task-registration payload (`POST /api/v1/tasks/spawn`) carries repository and
-issue identity; the gateway assigns the opaque task identifier:
-
-| Field | Meaning |
-| --- | --- |
-| `repo` | Required repository path, validated against the source-repository credential. |
-| `issue_number` | Issue number. Pull requests are not task intake. |
-| `issue_title` | Issue / PR title. |
-| `issue_url` | Issue / PR URL. |
+The request body for `POST /api/v1/projects/ready/reconcile` is exactly `{}`.
+The gateway obtains Project and issue identity, status, and snapshots from the
+configured GraphQL source; callers cannot provide or override eligibility.
+Project status is read-only to CodeFactory.
 
 ##### Task identity and capability
 
 The gateway rejects caller-supplied task IDs and assigns a 32-character opaque
-hex identifier. The supervisor signs an RS256 task/attempt capability, seals it
+hex identifier after Ready admission. The supervisor signs an RS256 task/attempt capability, seals it
 with the gateway, and passes it to the worker as `TASK_CAPABILITY`. The private
 signing key comes from an external `taskCapability` SecretRef and is mounted only
 by the supervisor; the gateway mounts only the public key.
 
 ##### Validation and status
 
-Current task status is `queued`, `running`, `completed`, or `failed`. HTTP 202
-means only that durable intake succeeded; it does not imply completion. Task v2
+Current task status is `queued`, `running`, `completed`, or `failed`. A Ready
+reconciliation response means only that the poll was recorded and tasks were
+admitted; it does not imply completion. Task v7
 does not create per-task Secret objects or expose a cleanup route.
 
 The repository must be supplied explicitly; it is not inferred from environment configuration.
@@ -178,18 +183,21 @@ The repository must be supplied explicitly; it is not inferred from environment 
   Operational events may record planning, validation, retry, and review detail,
   but the task status itself is limited to the four values above.
 
-##### Task flow (CURRENT v2 source)
+##### Task flow (CURRENT v7 source)
 
 ```mermaid
 sequenceDiagram
     participant GH as GitHub workflow
+    participant P as GitHub Project
     participant GW as task gateway
     participant S as supervisor
     participant K8 as Kubernetes
     participant W as specialized workers
     participant PR as GitHub PR / human reviewer
-    GH->>GW: POST /api/v1/tasks/spawn (task context, auth)
-    GW->>GW: authenticate, validate, register
+    GH->>GW: POST /api/v1/projects/ready/reconcile (OIDC)
+    GW->>P: GraphQL query current item/status
+    P-->>GW: current Ready issue snapshot
+    GW->>GW: deduplicate and durably admit queued task
     S->>GW: signed reserve claim
     S->>GW: sign and seal task/attempt capability
     GW-->>GH: 202 {status: "queued", task_id}
@@ -208,10 +216,11 @@ sequenceDiagram
 
 ##### Deployment
 
-The external GitHub workflow submits issue/PR context to
-`POST /api/v1/tasks/spawn` and may poll `GET /api/v1/tasks/{task_id}`. The
-gateway remains the intake/status boundary; the supervisor is the sole owner of
-worker Job creation and task orchestration.
+The manual GitHub workflow or Management UI triggers
+`POST /api/v1/projects/ready/reconcile`. Direct `POST /api/v1/tasks/spawn`
+intake is retired; callers cannot create tasks without a current Project Ready
+observation. The gateway remains the intake/status boundary; the supervisor is
+the sole owner of worker Job creation and task orchestration.
 
 ### 2.2 The LangGraph loop
 

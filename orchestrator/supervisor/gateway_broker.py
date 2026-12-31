@@ -51,6 +51,23 @@ class GatewayBroker:
         _, body = self._request("GET", f"/api/v1/supervisor/tasks/{task_id}/state")
         return body
 
+    def pending_cancellations(self):
+        _, body = self._request("GET", "/api/v1/supervisor/cancellations")
+        return body.get("cancellations", [])
+
+    def record_cancellation_result(self, task_id, attempt, job_name, outcome, error=None):
+        _, body = self._request("POST", "/api/v1/supervisor/cancellations/result", {
+            "task_id": task_id, "attempt": attempt, "job_name": job_name,
+            "outcome": outcome, "error": error,
+        })
+        return body
+
+    def authorize_publication(self, task, owner):
+        _, body = self._request("POST", f"/api/v1/supervisor/tasks/{task['task_id']}/publish", {
+            "owner": owner, "attempt": task["attempts"],
+        })
+        return body
+
     def seal(self, task, owner):
         envelope, _ = sign(
             "task-capability",
@@ -72,6 +89,13 @@ class GatewayBroker:
         })
         return body
 
+    def jobstart(self, task, owner, job):
+        _, body = self._request("POST", "/api/v1/supervisor/tasks/jobstart", {
+            "task_id": task["task_id"], "owner": owner, "attempt": task["attempts"],
+            "job": {"name": job},
+        })
+        return body
+
     def transition(self, task, owner, updates=None, event=None, requeue=False):
         payload = {
             "owner": owner,
@@ -85,11 +109,29 @@ class GatewayBroker:
         return self._request(
             "POST", f"/api/v1/supervisor/tasks/{task['task_id']}/transition", payload)[1]
 
-    def repository_broker(self, task, owner):
+    def quality_verdict(self, task, owner, verdict, revision_digest, policy_version,
+                        score, review_topics, evidence):
+        payload = {
+            "owner": owner,
+            "attempt": task["attempts"],
+            "verdict": verdict,
+            "revision_digest": revision_digest,
+            "policy_version": policy_version,
+            "score": score,
+            "review_topics": review_topics,
+            "evidence": evidence,
+        }
+        return self._request(
+            "POST", f"/api/v1/supervisor/tasks/{task['task_id']}/quality", payload)[1]
+
+    def repository_broker(self, task, owner, purpose="read"):
+        if purpose not in ("read", "publish"):
+            raise BrokerError("gateway-broker-purpose-invalid")
         authorization = broker_authorization()
         return self._request(
             "POST", f"/api/v1/supervisor/tasks/{task['task_id']}/broker",
-            {"owner": owner, "attempt": task["attempts"]}, authorization=authorization,
+            {"owner": owner, "attempt": task["attempts"], "purpose": purpose},
+            authorization=authorization,
         )[1]
 
     @classmethod

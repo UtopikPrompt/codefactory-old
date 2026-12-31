@@ -605,6 +605,7 @@ tr.selected td {
 }
 
 .interaction-feedback,
+.interaction-cancellation,
 .interaction-outcome {
     padding: 12px 14px;
     border-left: 3px solid var(--border);

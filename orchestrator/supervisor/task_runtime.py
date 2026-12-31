@@ -81,7 +81,7 @@ EVENT_REASONS = {
     "pr-policy-required", "pr-base-branch-not-allowed", "pr-reviewer-policy-invalid",
     "pr-publication-credential-required", "candidate-publish-data-missing", "base-branch-changed",
     "existing-task-branch-conflict", "existing-pr-policy-conflict", "pr-creation-unverified", "pr-identity-invalid",
-    "judge-rejected", "checkpoint-store-unavailable", "human-feedback-revision",
+    "judge-rejected", "checkpoint-store-unavailable",
 }
 EVENT_TOPICS = ("tests", "correctness", "security", "scope", "patch-integrity")
 
@@ -207,7 +207,6 @@ def failure_feedback(stage, reason, attempt, review="", edit_rejections=None):
         "coder-http-error", "worker-result-timeout", "worker-candidate-failed",
         "candidate-patch-edits-mismatch", "candidate-edit-set-mismatch",
         "candidate-validation-not-passed", "task-execution-failed",
-        "human-feedback-revision",
     }
     code = str(reason).split(":", 1)[0]
     feedback = {"stage": stage, "attempt": min(MAX_TOTAL_ATTEMPTS, max(1, int(attempt))),
@@ -379,24 +378,129 @@ def load_pinned_catalog(task, k8s_request, db=None):
     return catalog, runtime
 
 
+def worker_job_name(task):
+    validate_task_id(task.get("task_id"))
+    template_name = os.environ.get("WORKER_JOB_TEMPLATE_CONFIGMAP", "orchestrator-worker")
+    name = f"{template_name}-{task['task_id'][-24:]}-{task['attempts']}"
+    if (not re.fullmatch(r"[a-z0-9](?:[-a-z0-9.]{0,61}[a-z0-9])?", name)
+            or type(task.get("attempts")) is not int or task["attempts"] < 1):
+        raise RuntimeError("worker-job-name-invalid")
+    return name
+
+
+def cancel_worker_jobs(task_id, attempt, job_name, k8s_request):
+    validate_task_id(task_id)
+    if (type(attempt) is not int or attempt < 1
+            or (job_name is not None
+                and not re.fullmatch(r"[a-z0-9](?:[-a-z0-9.]{0,61}[a-z0-9])?", job_name))):
+        raise RuntimeError("worker-cancellation-identity-invalid")
+    namespace = os.environ.get("POD_NAMESPACE", "orchestrator")
+    if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9.]{0,61}[a-z0-9])?", namespace):
+        raise RuntimeError("worker-namespace-invalid")
+
+    def request_path(resource, selector):
+        query = urllib.parse.urlencode({"labelSelector": selector})
+        return f"/api/v1/namespaces/{namespace}/{resource}?{query}"
+
+    def list_items(resource, selector):
+        response = k8s_request("GET", request_path(resource, selector))
+        items = response.get("items") if isinstance(response, dict) else None
+        if not isinstance(items, list):
+            raise TypeError("worker-cancellation-response-invalid")
+        return items
+
+    selector = f"task-id={task_id}"
+    known_job_names = {job_name} if job_name else set()
+    for job in list_items("jobs", selector):
+        metadata = job.get("metadata") if isinstance(job, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        labels = metadata.get("labels") if isinstance(metadata, dict) else None
+        if (not isinstance(name, str) or not isinstance(labels, dict)
+                or labels.get("task-id") != task_id):
+            raise RuntimeError("worker-cancellation-response-invalid")
+        known_job_names.add(name)
+
+    for name in sorted(known_job_names):
+        path = (f"/apis/batch/v1/namespaces/{namespace}/jobs/"
+                f"{urllib.parse.quote(name, safe='')}")
+        try:
+            k8s_request("DELETE", path + "?propagationPolicy=Foreground")
+        except RuntimeError as error:
+            if str(error) != "kubernetes-api-http-404":
+                raise
+
+    jobs = list_items("jobs", selector)
+    for job in jobs:
+        metadata = job.get("metadata") if isinstance(job, dict) else None
+        labels = metadata.get("labels") if isinstance(metadata, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        status = job.get("status") if isinstance(job, dict) else None
+        if (not isinstance(labels, dict) or labels.get("task-id") != task_id
+                or not isinstance(name, str) or not isinstance(status, dict)):
+            raise RuntimeError("worker-cancellation-response-invalid")
+        known_job_names.add(name)
+        active = status.get("active", 0)
+        conditions = status.get("conditions", [])
+        terminal = (isinstance(conditions, list) and any(
+            isinstance(condition, dict)
+            and condition.get("type") in ("Complete", "Failed")
+            and condition.get("status") == "True"
+            for condition in conditions))
+        deleting = isinstance(metadata.get("deletionTimestamp"), str)
+        if active not in (0, None) or not (deleting or terminal):
+            return False
+
+    pods = list_items("pods", selector)
+    for name in known_job_names:
+        encoded_name = urllib.parse.quote(name, safe=".-")
+        pods.extend(list_items("pods", f"job-name={encoded_name}"))
+        pods.extend(list_items("pods", f"batch.kubernetes.io/job-name={encoded_name}"))
+    seen_pods = set()
+    for pod in pods:
+        metadata = pod.get("metadata") if isinstance(pod, dict) else None
+        status = pod.get("status") if isinstance(pod, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        uid = metadata.get("uid") if isinstance(metadata, dict) else None
+        phase = status.get("phase") if isinstance(status, dict) else None
+        identity = uid or name
+        labels = metadata.get("labels") if isinstance(metadata, dict) else None
+        if not isinstance(identity, str) or not isinstance(labels, dict) or labels.get("task-id") != task_id:
+            raise TypeError("worker-cancellation-response-invalid")
+        if identity in seen_pods:
+            continue
+        seen_pods.add(identity)
+        if phase not in ("Succeeded", "Failed"):
+            return False
+    return True
+
+
 def dispatch_task(task, runtime, k8s_request):
     namespace = os.environ.get("POD_NAMESPACE", "orchestrator")
     template_name = os.environ.get("WORKER_JOB_TEMPLATE_CONFIGMAP", "orchestrator-worker")
     configmap = k8s_request("GET", f"/api/v1/namespaces/{namespace}/configmaps/{template_name}")
     template_spec = json.loads(configmap["data"]["job-spec.json"])
-    name = f"{template_name}-{task['task_id'][-24:]}-{task['attempts']}"
+    name = worker_job_name(task)
     job = {"apiVersion": "batch/v1", "kind": "Job", "spec": copy.deepcopy(template_spec)}
     job["metadata"] = {"name": name, "namespace": namespace,
                        "labels": {"app": "orchestrator", "component": "worker",
-                                  "task-id": task["task_id"], "config-hash": (task["config_hash"] or "unknown")[:63]}}
+                                  "task-id": task["task_id"], "attempt": str(task["attempts"]),
+                                  "config-hash": (task["config_hash"] or "unknown")[:63]}}
     job.pop("status", None)
     job_spec = job.setdefault("spec", {})
     job_spec.pop("suspend", None)
     job_spec.pop("selector", None)
     job_spec.pop("manualSelector", None)
-    pod_labels = job_spec["template"].get("metadata", {}).get("labels", {})
+    pod_metadata = job_spec["template"].setdefault("metadata", {})
+    pod_labels = pod_metadata.setdefault("labels", {})
     for label in ("controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name"):
         pod_labels.pop(label, None)
+    pod_labels.update({
+        "app": "orchestrator",
+        "component": "worker",
+        "task-id": task["task_id"],
+        "attempt": str(task["attempts"]),
+        "config-hash": (task["config_hash"] or "unknown")[:63],
+    })
     job_spec.update({"parallelism": 1, "completions": 1, "backoffLimit": 0,
                      "ttlSecondsAfterFinished": int(os.environ.get("TASK_JOB_TTL_SECONDS_AFTER_FINISHED", "86400"))})
     pod_spec = job_spec["template"]["spec"]
