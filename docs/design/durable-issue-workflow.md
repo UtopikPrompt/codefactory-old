@@ -1,11 +1,12 @@
 # Durable Issue Workflow
 
-**Status:** **CURRENT source:** GitHub Actions manual Ready reconciliation/retry,
-read-only GitHub Projects GraphQL polling, gateway-owned SQLite v7, and
-supervisor-signed RS256 task capabilities are source-visible. They are not
-evidence of a live or released deployment.
-**TARGET/UNKNOWN:** the provider-neutral bidirectional event adapter and PR
-callback service described below are not implemented.
+**Status:** **CURRENT source (not live/deployment evidence):** GitHub Actions
+Ready reconciliation/retry, authoritative GitHub Projects GraphQL polling,
+HMAC-verified Projects webhook delivery triggers, gateway task-database schema
+v10, and supervisor-signed RS256 task capabilities are source-visible.
+**APPROVED V1 TARGET:** a decision record, not implementation proof; V1 is
+**NOT IMPLEMENTED / NOT LIVE**. Provider-neutral intake and PR callbacks are
+deferred from MVP.
 
 This document distinguishes source-verified behavior from the target event
 architecture. It does not claim live runtime acceptance. The implementation
@@ -14,26 +15,31 @@ update plan and open decisions are in
 
 ## Current GitHub Workflow
 
-The current source path is **GitHub Actions OIDC Ready reconciliation →
+The manually dispatched GitHub Actions workflow is the current temporary
+intake trigger; its retirement/cutover is not implemented. The current source
+path is **GitHub Actions OIDC Ready reconciliation →
 GitHub Projects GraphQL read → durable task admission → resident LangGraph
 execution → GitHub branch/PR and configured reviewer request**:
 
 1. [The drain workflow](../../.github/workflows/drain.yaml) is manually
    dispatched with either `reconcile_ready` or `retry`. Issue `opened`,
-   `reopened`, and `assigned` events no longer create tasks. A recurring poll
-   also runs in the gateway when Project settings and a read token are
-   configured; its interval defaults to 60 seconds and is operator-configurable.
+   `reopened`, and `assigned` events do not create tasks. A recurring poll also
+   runs in the gateway when Project settings and a read token are configured;
+   its interval defaults to 60 seconds and is operator-configurable. A GitHub
+   Projects webhook HMAC-verifies and identifies a delivery, then triggers
+   authoritative GraphQL reconciliation. Polling remains authoritative; the
+   webhook is optional acceleration, not PR-feedback intake.
 2. Ready reconciliation reads the configured Project and single-select status
    field through GraphQL queries only. The status field's exact `Ready` value is
    the sole eligibility signal. Project ID, field ID, read-only token access,
    and who may set or revoke Ready remain under Issue Manager authority. The
    gateway does not mutate Project status.
 3. The gateway stores immutable issue/Project snapshots and the latest
-   project-item observation in SQLite v7. It admits a Ready issue through the
-   existing task store and its unique repository/issue parent-task key.
+   project-item observation in task-database schema v10. It admits a Ready issue
+   through the existing task store and its unique repository/issue parent-task key.
    Duplicate polls reuse the same task; reopened or materially changed issues
    retain a new snapshot linked to that task rather than creating another
-   parent.
+   parent. Database schema v10 is not the separate `/api/v1` route version.
 4. The supervisor claims queued tasks and runs the existing durable LangGraph
    workflow. The graph/checkpoint supports execution resume; task records
    remain authoritative for lifecycle and results.
@@ -50,19 +56,21 @@ execution → GitHub branch/PR and configured reviewer request**:
    state and keeps cancellation pending until the Job is absent or terminating
    with no active Pods. Retries remain blocked until then. A previously created PR URL is retained and no PR
    update/close/merge operation is issued after revocation.
-8. The supervisor persists the plan and holds the task in `queued` until an
-   explicit Preflight `ACCEPT` matches that plan digest. No default verdict is
-   created; evaluator identity/criteria remain unconfigured, so tasks remain
-   queued until a trusted gate caller records a verdict. The supervisor Judge
-   records Quality evidence for the exact validated patch; write-token
-   issuance, publication, and completion require matching `PASS` evidence.
+8. The gateway records immutable task-source, task-plan-entry, and plan-set
+   revisions. The current workflow produces one task-plan entry; multi-domain
+   aggregation is not implemented. The supervisor holds the task in `queued`
+   until Preflight `ACCEPT` matches the exact plan-set and source revisions.
+   No default verdict is created; evaluator policy remains unresolved. The
+   Judge records Quality evidence for the exact validated patch and source
+   revision; write-token issuance, PR publication, and completion require
+   matching `PASS` evidence.
    Task states remain `queued`, `running`, `completed`, or `failed`. There is no
    per-task credential lifecycle, cleanup operation, or label/comment
    synchronization.
-9. Human PR comment intake is not implemented. The caller-supplied feedback
-   disposition endpoint was removed because it lacked provider context and
-   participant authorization; v7 retains existing records only as redacted
-   audit references. No external feedback can start a retry or code change.
+9. Human PR comment/review intake and triage are not implemented and are
+   deferred from MVP. The Projects webhook only triggers reconciliation; it
+   does not ingest PR feedback. No external feedback can start a retry or code
+   change.
 
 Relevant current-source references: [drain workflow](../../.github/workflows/drain.yaml),
 [Ready provider and reconciliation](../../orchestrator/gateway/ready_reconciliation.py),
@@ -72,7 +80,7 @@ Relevant current-source references: [drain workflow](../../.github/workflows/dra
 [PR publication](../../orchestrator/supervisor/candidate_workflow.py). Setup
 and deployment constraints are in [new-repository setup](../operations/new-repo-setup.md).
 
-## Target Provider-Neutral Bidirectional Event Flow
+## Future Provider-Neutral Flow (Deferred From MVP; Open)
 
 The target separates the source of events from the system that hosts code:
 
@@ -90,6 +98,8 @@ The target separates the source of events from the system that hosts code:
   performs CodeFactory code work. Results and later provider events enter the
   workflow through the adapter rather than provider-specific workflow logic.
 
+The approved V1 target specifies one parent task per issue and retry outcomes
+as revisions. Current source task/retry behavior is not proof of that target.
 The target sequence is: **EventProvider issue/event → provider adapter
 (verification and normalization) → task database → LangGraph code work →
 CodeHost branch/PR → PR-comment/review event → provider adapter →

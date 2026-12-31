@@ -2,7 +2,7 @@
 
 ## Status terms
 
-- **CURRENT:** behavior visible in the gateway task-authority v7 source.
+- **CURRENT:** behavior visible in gateway task-database schema v10 source.
 - **TARGET:** approved architectural direction not present in source.
 - **UNKNOWN:** live deployment, image, credential, or cross-service behavior not
   established by local source.
@@ -252,7 +252,7 @@ Ready admission is still bounded by the configured Project and App repository
 policy. This is not multi-tenant isolation. Separate gateways/namespaces for
 distinct trust domains.
 
-**CURRENT:** the gateway owns task-state SQLite v7 and creates no task-specific
+**CURRENT:** the gateway owns task-state SQLite schema v10 and creates no task-specific
 Secret object. The
 supervisor signs short-lived RS256 `supervisor-broker` JWTs for its control-plane
 requests and a task/attempt-bound RS256 `task-capability` JWT after claiming a
@@ -329,14 +329,21 @@ PR. The gateway owns task registration and state, not worker dispatch or
 GitHub publication.
 
 Task status is `queued`, `running`, `completed`, or `failed`. The gateway DB is
-schema version 7 and transactionally migrates v3 databases through v4, v5, and v6.
-Older schemas fail closed. Project item observations and Ready-revocation
+schema version 10. Fresh databases are created at the current schema; version 3
+databases migrate transactionally through versions 4–10. Unsupported versions
+fail closed. This database schema number is separate from task API route
+versioning (for example, `/api/v1/...`). Project item observations and Ready-revocation
 cancellation requests are durable; a revoked queued/running task is failed, and
 active worker Jobs are deleted by the supervisor. A DELETE acknowledgement alone
 does not complete cancellation; Job and Pod state must show no active worker.
 The Kubernetes Role requires namespaced Job `delete` and Pod `get`/`list`.
 Retries are rejected until pending cancellation requests reach quiescence.
 Legacy gate records are retained but are not trusted for execution or publication.
+The current store also records immutable task-source, task-plan-entry, and
+plan-set revisions. Preflight binds to the exact plan-set and source revisions;
+Quality binds to the exact validated patch and source revision. The current
+workflow produces one task-plan entry; multi-domain aggregation is not
+implemented.
 There is no per-task credential cleanup state or `/sync` route.
 
 For a failed task, resolve its cause before intentionally running the source
@@ -345,9 +352,11 @@ the Project and submits that poll generation with the retry. In one gateway
 transaction, the generation must still be current and the issue must still be
 Ready. OIDC is bound to the workflow repository and the workflow run ID is the
 retry key.
-Retry creates one new child task while preserving history. Running/completed
-tasks cannot restart; old PAT tasks and pre-v2 databases require separate
-operator reconciliation.
+Current source retry uses task lineage and may create a child task while
+preserving history. The approved V1 target instead specifies one parent per
+issue and retries as revisions; this target is not implemented. Running or
+completed current-source tasks cannot restart; old PAT tasks and unsupported
+database versions require separate operator reconciliation.
 
 `gateway.taskJobTtlSecondsAfterFinished` controls supervisor-created Job retention
 (default 86400, range 1-604800). The suspended seed has no TTL. Finished-Job GC can remove Pods/logs but not gateway DB records.

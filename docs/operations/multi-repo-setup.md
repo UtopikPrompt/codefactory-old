@@ -10,8 +10,9 @@ For each source repository:
    ID. All-repository access broadens the installation's eligible repositories;
    probe and execution tokens remain scoped to one repository.
 2. Add its policy to `githubAuth.repositories`, including exact trusted
-   workflow/ref/subject/event bindings. Both issue and manual retry events need
-   their own bindings. Repository names alone do not authorize a signed identity.
+   workflow/ref/subject/event bindings. The current workflow uses
+   `workflow_dispatch`; issue lifecycle events are not accepted intake events.
+   Repository names alone do not authorize a signed identity.
 3. Install the canonical [drain workflow](../../.github/workflows/drain.yaml).
    It sets `CODEFACTORY_URL` to `https://codefactory.utopiklab.com` and
    `CODEFACTORY_OIDC_AUDIENCE` to `https://codefactory.utopiklab.com/tasks`

@@ -2,7 +2,13 @@
 
 Orchestrator image for the autonomous LangGraph supervisor loop.
 
-**CURRENT source:** the gateway owns task-state SQLite v7.
+**CURRENT source (not live/deployment evidence):** the gateway owns task-state
+SQLite schema v10. It records immutable source, task-plan-entry, and plan-set
+revisions. The current workflow produces one task-plan entry; multi-domain
+aggregation is not implemented. Preflight acceptance binds to the exact
+plan-set/source revisions. Quality `PASS` binds to the exact validated patch
+and source revision and is required before write-token use, PR publication, or
+completion.
 The supervisor uses an externally provisioned RS256 key pair to create short-lived
 `supervisor-broker` and task/attempt-bound `task-capability` JWTs. Only the
 supervisor mounts the private key; the gateway mounts the public key. This is
@@ -10,9 +16,9 @@ not a live-runtime assertion; deployment authority comes only from an immutable
 infra-selected artifact.
 
 Supervisor routes under `/api/v1/supervisor/tasks/*` are distinct from worker
-`/api/v1/tasks/{task_id}/broker` and candidate-result routes. **TARGET/UNKNOWN:**
-a provider-neutral `github-service` and a separate PR callback route are not
-implemented here.
+`/api/v1/tasks/{task_id}/broker` and candidate-result routes. Provider-neutral
+intake and a separate PR callback route are deferred from MVP and are not
+implemented here. V1 remains **NOT IMPLEMENTED / NOT LIVE**.
 
 ## Files
 - `Dockerfile` — supervisor image build definition
@@ -65,6 +71,8 @@ docker build -f orchestrator/supervisor/Dockerfile \
   without changing retry limits. Feedback and plans are untrusted generation data,
   never privileged instructions. This does not guarantee a model will correct an
   error or choose different edits.
+- `MAX_TOTAL_ATTEMPTS = 8` is a current execution-attempt cap only. It does not
+  establish implementation of all V1 revision/rework budgets.
 - Candidates scoring from the acceptance threshold up to the configured
   `judge-review-margin` receive a second critical review from the existing judge;
   the lower score governs acceptance. The default margin is `0.1`, and `0` disables

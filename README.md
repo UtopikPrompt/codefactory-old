@@ -6,20 +6,23 @@ repository owns the gateway, management UI/API, supervisor, worker, and the
 
 ## Documentation status
 
-- **CURRENT:** source-verified read-only GitHub Projects Ready reconciliation,
-  gateway-owned task-state v7, RS256 capabilities, and an externally provisioned
-  `secretRefs.taskCapability` key pair. The supervisor alone has the private
-  key; the gateway has only the public key.
-- **CURRENT source:** the task-capability implementation is releasable from
-  clean commits and its OCI artifacts are selected by immutable digest. No live
-  deployment or runtime compatibility is implied by source alone.
-- **TARGET/UNKNOWN:** provider-neutral `github-service` adaptation and inbound
-  PR-comment/review callbacks. Their routes and contracts are not implemented or
-  inferred here. GitHub-specific Ready intake and direct GitHub API publication
-  remain separate from that target.
-- **THINKTANK MVP:** see [Code Factory thinktank overview](docs/design/codefactory-overview.md)
-  for the CF-D01–CF-D04 record, gate/feedback/module/audit implementation scope,
-  and proposal statuses.
+- **CURRENT SOURCE (not live/deployment evidence):** gateway task-database
+  schema v10, GitHub Projects Ready reconciliation, RS256 task capabilities,
+  immutable task-source/plan-entry/plan-set revisions, and revision-bound
+  Preflight and Quality checks. GitHub Projects webhooks HMAC-verify and
+  identify a delivery before triggering authoritative GraphQL reconciliation;
+  polling remains authoritative.
+- **LIVE RELEASE / DEPLOYMENT:** **UNKNOWN** from this source checkout.
+- **APPROVED V1 TARGET (decision record, not implementation proof):** the
+  CF-D01–CF-D04 direction and implementation boundary are summarized in the
+  [Code Factory thinktank overview](docs/design/codefactory-overview.md).
+  V1 is **NOT IMPLEMENTED / NOT LIVE**.
+- **OPEN / DEFERRED:** provider-neutral intake and PR callbacks,
+  multitenancy, Model Gateway implementation, Temporal, and merge/close actions
+  are not part of the MVP. Current-source limits and unresolved V1 work are
+  documented in the [durable workflow](docs/design/durable-issue-workflow.md).
+- **HISTORICAL / SUPERSEDED:** older design and migration records retain their
+  original context; their historical v7 descriptions are not current contracts.
 
 - Runtime components: `orchestrator/`
 - Application chart: `helm/orchestrator/`

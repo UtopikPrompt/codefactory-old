@@ -1,4 +1,4 @@
-"""Gateway v7 task intake, Ready reconciliation, broker, and result operations."""
+"""Gateway task intake, Ready reconciliation, broker, and result operations."""
 
 import hashlib
 import json

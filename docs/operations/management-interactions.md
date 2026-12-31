@@ -4,6 +4,12 @@
 deployment claim. **TARGET/UNKNOWN:** provider-neutral
 `github-service` and PR callback telemetry are not represented.
 
+The gateway task database is schema v10. The Management task detail view
+projects the stored source revision, plan-set revision, and revision-bound
+Preflight/Quality evidence. The task audit ledger/API exist, but a complete
+audit-history UI is not established; this page is not a substitute for the
+ledger.
+
 Expand a task in **Management → Tasks** to see **Agent interactions** above
 the existing execution, failure and configuration details. It refreshes with
 the task every ten seconds. The view is read-only and requires the same
@@ -12,6 +18,9 @@ management authentication as task details.
 ## What the view actually knows
 
 - **Supervisor:** whether a durable plan exists, not its contents.
+- **Preflight / Quality:** the recorded verdict and its exact source/plan-set
+  or patch binding when available. A current task workflow has one plan entry;
+  this view does not represent multi-domain plan aggregation.
 - **Supervisor → worker:** the latest stored Kubernetes job name, not pod
   health or confirmation of a running coder.
 - **Coder / worker → supervisor:** a retained candidate/candidate-failed
@@ -40,6 +49,13 @@ Only fixed stage/topic vocabularies, a bounded integer attempt, a boolean
 and a bounded numeric score are added to the management response. Raw plans,
 prompts, model reviews, exception payloads, patches, credentials and endpoint
 configuration are not added.
+
+The task detail page's gate evidence is a projection of persisted records, not
+an independent evaluator or an approval control. Preflight acceptance is bound
+to the exact plan-set and source revisions; Quality is bound to the exact
+validated patch and source revision. Publication and completion require
+matching Quality `PASS`. This source behavior is not evidence that V1 as a
+whole, a live deployment, or a complete audit interface exists.
 
 This is a **snapshot, not an ordered event history**. Requeue clears a candidate
 result but can retain a previous job and feedback. Attempts can span those

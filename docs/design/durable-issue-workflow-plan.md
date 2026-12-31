@@ -1,10 +1,11 @@
 # Durable Issue Workflow Plan
 
-**Status:** **CURRENT source:** manual GitHub Actions Ready reconciliation,
-read-only GitHub Projects GraphQL polling, gateway SQLite v7, and the
-task-capability path are source-visible. **TARGET/UNKNOWN:** the
-provider-neutral bidirectional event adapter and PR callback are planned and
-unimplemented.
+**Status:** **CURRENT source (not live/deployment evidence):** GitHub Actions
+Ready reconciliation, authoritative GitHub Projects GraphQL polling,
+HMAC-verified Projects webhook delivery triggers, gateway task-database schema
+v10, and task-capability handling are source-visible. **APPROVED V1 TARGET:**
+the decision record is not implementation proof; V1 is **NOT IMPLEMENTED /
+NOT LIVE**. Provider-neutral intake and PR callbacks are deferred from MVP.
 
 This plan records source-backed current behavior and target scope from
 [durable-issue-workflow.md](durable-issue-workflow.md). It does not claim a
@@ -16,14 +17,16 @@ live runtime run or deployment.
 | --- | --- | --- |
 | GitHub Actions OIDC Ready reconciliation/retry | Implemented | `.github/workflows/drain.yaml` manually invokes the read-only Project reconciliation API or retries a failed task. Issue lifecycle events no longer spawn tasks. |
 | GitHub Project `Ready` reconciliation | Implemented in source | `orchestrator/gateway/ready_reconciliation.py` reads a configured Project/status field with GraphQL, retains item snapshots, and admits one parent task per repository/issue. The gateway poller defaults to 60 seconds. Revocation enqueues a durable cancellation; the supervisor confirms Job/Pod quiescence before completing it. Project selection/credentials and polling latency remain operator/product boundaries. |
-| Preflight before worker dispatch | Digest barrier enforced; evaluator unresolved | Supervisor persists one immutable plan string and will not reserve/dispatch it without a matching Preflight `ACCEPT`; no verdict is auto-generated. It does not implement aggregate domain plan sets, plan revisions, or authenticated evaluator identity/policy. |
-| Quality before publication/completion | Enforced in source | The real Judge result and worker validation are stored as a patch-digest-bound Quality verdict. Gateway publication credentials and completion require matching `PASS` evidence. |
+| GitHub Projects webhook | Implemented as a reconciliation trigger | HMAC verification and delivery identification precede authoritative GraphQL reconciliation. Polling remains authoritative; this is not PR-feedback intake. |
+| Immutable task revisions | Implemented in source | Task-source, task-plan-entry, and plan-set revisions are immutable. The current workflow produces one task-plan entry; multi-domain aggregation is not implemented. |
+| Preflight before worker dispatch | Exact revision barrier enforced; evaluator unresolved | Worker reservation requires `ACCEPT` bound to the exact plan-set and source revisions; no verdict is synthesized. V1 evaluator identity, criteria, and authorization remain open. |
+| Quality before publication/completion | Exact revision barrier enforced | Quality evidence is bound to the exact validated patch and source revision. Write-token issuance, PR publication, and completion require matching `PASS`. |
 | Issue role selection | Implemented | `orchestrator/gateway/security.py` assigns `doc` for case-insensitive `Documentation`, otherwise `coder`; caller cannot choose the role. |
 | Durable task execution | Implemented | Gateway task records and the resident supervisor/LangGraph source define task authority and execution. Checkpoints support resume; DB owns results and lifecycle. |
 | GitHub branch/PR publication and reviewer request | Implemented behind Quality | `orchestrator/supervisor/candidate_workflow.py` publishes through CodeHost GitHub APIs and requests configured reviewers only after the gateway verifies Quality `PASS`; there is no merge operation. |
 | GitHub label/comment synchronization | Not implemented | Gateway-owned task state is `queued`/`running`/`completed`/`failed`; it does not synchronize labels or ingest PR comments. |
-| Provider-neutral inbound event adapter | Target; not implemented | Must accept configured EventProvider events, authenticate/filter and normalize them, and enqueue through the durable task path. |
-| Provider-neutral PR-comment/review callbacks | Target; not implemented | Must return accepted CodeHost events through the adapter into workflow processing. |
+| Provider-neutral inbound event adapter | Deferred from MVP; not implemented | A GitHub Projects webhook trigger does not provide provider-neutral intake. |
+| Provider-neutral PR-comment/review callbacks | Deferred from MVP; not implemented | No external PR review/comment callback or triage is implemented. |
 | Provider-neutral `github-service` | Target/unknown | Name for a future adapter boundary; implementation and routes are not selected by this plan. |
 | Separation of EventProvider and CodeHost | Target architecture | Distinct responsibilities/interfaces; one product such as GitHub may fill both roles. |
 | Additional providers | Future target | Not implemented or selected. |
@@ -36,7 +39,7 @@ References to current implementation: [GitHub Actions workflow](../../.github/wo
 [task API](../../orchestrator/gateway/task_api.py), and
 [PR publication](../../orchestrator/supervisor/candidate_workflow.py).
 
-## Target Flow And Boundaries
+## Future Flow (Deferred From MVP; Open)
 
 1. An **EventProvider** delivers an issue or other explicitly accepted event.
    Its adapter authenticates and normalizes the provider payload.
@@ -85,7 +88,9 @@ answers:
   and any future labels. Current behavior is case-insensitive
   `Documentation` → `doc`; labels do not determine Ready eligibility.
 
-The GitHub-specific Ready source path does not implement automatic Judge
+The approved V1 target specifies one parent per issue, with retry outcomes as
+revisions; that is not a claim about current retry implementation. The
+GitHub-specific Ready source path does not implement automatic Judge
 handling for material issue edits, `In Progress` projection, multi-step Project
 coordination, parent rollup, or PR-comment/review intake. Revocation detection
 is polling-based and delayed up to the configured interval; cancellation is
@@ -94,7 +99,6 @@ from the provider-neutral flow.
 
 ## Scope And Validation Record
 
-This alignment slice changes source, tests, chart configuration, and directly
-related documentation. It does not change GitHub configuration, deployment,
-or cluster resources. Source evidence and local test results do not establish
-that a live Project was polled or a deployment was updated.
+This authorized slice changes documentation only. It does not change source,
+tests, chart configuration, GitHub configuration, deployment, or cluster
+resources. No tests or live Project poll are claimed.

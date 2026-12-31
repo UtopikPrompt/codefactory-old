@@ -1,38 +1,29 @@
-# React + TypeScript + Vite
+# Code Factory Management UI
 
-**CURRENT source:** this UI consumes gateway-owned task v7 state, displays the
-latest Ready reconciliation status, and can trigger a read-only Project poll.
-It does not manage task capabilities, Project status, or repository credentials.
-Provider-neutral `github-service` and PR callback
-surfaces are **TARGET/UNKNOWN** and have no UI route or contract here.
+**CURRENT SOURCE (not live/deployment evidence):** this React UI presents
+gateway-backed task details, interaction snapshots, revision-bound Preflight
+and Quality evidence, and read-only GitHub Projects reconciliation controls.
+The task database is schema v10.
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+## Evidence and boundaries
 
-Currently, two official plugins are available:
+- Task details project the exact source and plan-set revisions and available
+  gate evidence. The current workflow produces one task-plan entry; multi-domain
+  aggregation is not implemented.
+- Interaction details are a snapshot, not an ordered event history. Missing
+  events or telemetry are not inferred.
+- The task audit ledger/API exist, but a complete audit-history UI is not
+  established.
+- The GitHub Projects webhook only triggers authoritative GraphQL
+  reconciliation. Polling remains authoritative; this is not PR
+  comment/review intake.
+- No provider-neutral intake, PR callback/feedback triage, multitenancy, or
+  Model Gateway implementation is represented here. These are deferred from
+  the MVP.
+- UI/source evidence does not establish V1 completion, a live deployment, or
+  runtime behavior.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+See [Management agent interactions](../../../docs/operations/management-interactions.md),
+[Durable Issue Workflow](../../../docs/design/durable-issue-workflow.md), and
+[Code Factory Thinktank Overview](../../../docs/design/codefactory-overview.md)
+for the source-backed boundaries and approved V1 decision status.

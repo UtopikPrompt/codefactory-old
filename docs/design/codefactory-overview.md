@@ -1,72 +1,81 @@
 # Code Factory Thinktank Overview
 
 **Session:** Code Factory Thinktank, 2026-12-27  
-**Source authority:** `/home/user/sources/thinktanks/CodeFactory/`
+**Source authority:** Read-only Thinktanks CodeFactory decision record
 (session documents `ReadMe.md`, `Summary.md`, `Decisions.md`, and `Thoughts.md`)
 
-This document distributes the session decisions into implementation boundaries.
-It does not approve or implement any `CF-P` proposal.
+This document distinguishes current source, the approved V1 decision record,
+and work that remains open or deferred. Approval of the V1 direction is not
+implementation or deployment evidence; V1 is **NOT IMPLEMENTED / NOT LIVE**.
 
 ## Supplied decisions — resolved but not inferred
 
 | Decision | Status | Repository implementation boundary |
 | --- | --- | --- |
-| CF-D01 Intake and decomposition | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | Read-only GitHub Projects `Ready` reconciliation admits one durable parent task per issue. Revocation creates durable cancellation requests; the supervisor waits for Job/Pod quiescence. Project selection, polling latency, issue-change assessment, and domain-plan aggregation remain open. |
-| CF-D02 Preflight before execution | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | Worker reservation now requires `ACCEPT` for the exact immutable plan digest. Preflight evaluator identity, criteria, and authorization remain unresolved; without a verdict, tasks stay queued. |
-| CF-D03 Quality before publication | **DESIGN DECISION RESOLVED / PARTIALLY IMPLEMENTED** | The supervisor Judge records PASS/REVISE evidence bound to the exact validated patch; write-token issuance, PR metadata updates, and completion require matching PASS evidence. Evaluator independence/policy remain open. |
-| CF-D04 Human feedback returns | **DESIGN DECISION RESOLVED / NOT IMPLEMENTED** | No external review/comment intake exists. Caller-supplied disposition storage was removed; automatic rework remains disabled until participant authority and provider routing are resolved. |
+| CF-D01 Intake and decomposition | **APPROVED V1 TARGET / PARTIALLY IMPLEMENTED IN SOURCE** | Current Ready reconciliation admits a durable task and records source revisions. The V1 decision is one parent per issue, with retries represented as revisions. Polling is authoritative; an optional webhook may accelerate discovery. Current implementation does not implement V1 retry-as-revisions behavior or multi-domain aggregation. |
+| CF-D02 Preflight before execution | **APPROVED V1 TARGET / PARTIALLY IMPLEMENTED IN SOURCE** | Current worker reservation requires `ACCEPT` bound to the exact plan-set and source revisions. Current workflow produces one task-plan entry; multi-domain aggregation is not implemented. V1 evaluator identity, criteria, and authorization remain open. |
+| CF-D03 Quality before publication | **APPROVED V1 TARGET / PARTIALLY IMPLEMENTED IN SOURCE** | Current publication and completion require `PASS` bound to the exact validated patch and source revision. V1 evaluator policy/independence and remaining acceptance detail are not established by this implementation. |
+| CF-D04 Human feedback returns | **APPROVED V1 TARGET / NOT IMPLEMENTED** | No external PR review/comment callback or triage exists. V1 feedback authority and provider routing remain open; automatic rework is not implemented. |
 
 ## Core module boundaries
 
 The repository currently contains:
 
-- **Issue Gateway boundary:** GitHub Actions OIDC manual Ready reconciliation
-  reads GitHub Projects with GraphQL and records project-item/issue snapshots
-  in gateway-owned SQLite v7.
+- **Issue Gateway boundary:** GitHub Actions OIDC and the GitHub Projects
+  webhook can trigger reconciliation. The webhook HMAC-verifies and identifies
+  a delivery, then triggers authoritative GraphQL reconciliation; polling is
+  authoritative. Task state is gateway-owned SQLite schema v10.
 - **Agents:** resident LangGraph supervisor, bounded worker Jobs, and a judge
   candidate-review path.
 - **Model Gateway boundary:** current supervisor configuration routes inference
   endpoints directly. A provider-neutral Model Gateway is **CF-P16 / NOT
   IMPLEMENTED**.
 - **Management:** projected task state, configuration, and task audit records.
+  The audit ledger/API exist; a full audit UI is not established.
 
 GitHub Actions intake, direct GitHub publication, and PR callbacks are separate
 paths. They must not be presented as provider-neutral `github-service`
 implementation.
 
-## MVP records implemented in this source
+## Current source evidence (not V1 completion)
 
-Gateway SQLite v7 now records:
+Gateway SQLite schema v10 includes:
 
-- provider issue snapshots, retained revision digests, and latest Ready-item
-  reconciliation state;
-- `preflight` and `quality` verdict records bound to plan or patch digests;
+- immutable task-source, task-plan-entry, and plan-set revisions;
+- `preflight` verdicts bound to exact plan-set and source revisions, and
+  `quality` verdicts bound to the exact patch and source revision;
+- provider issue snapshots and latest Ready-item reconciliation state;
 - pending Ready-revocation cancellation requests and their audit outcomes;
-- append-only audit links for task, gate, and revocation decisions, plus
-  redacted references to archived feedback/module records.
+- append-only audit records for task, gate, and revocation decisions.
 
-These are source implementations, not evidence of live cluster readiness.
+The current workflow produces one task-plan entry. Multi-domain plan
+aggregation is not implemented. These source facts do not establish a live
+deployment.
+The manually dispatched GitHub Actions workflow is the current temporary
+intake trigger; its retirement/cutover is not implemented.
 
-Ready items enter the existing queued-task/supervisor path. The supervisor
-persists a plan, then leaves the task queued until Preflight accepts that exact
-plan digest; no verdict is synthesized when no evaluator is configured. The
-Judge records exact-patch Quality evidence before publication. Ready removal is durably observed; queued/running tasks are stopped at the
-gateway boundary and active Jobs remain pending until the supervisor confirms
-Job/Pod quiescence. The 60-second polling interval bounds detection only
-approximately; it is not an immediate provider notification.
+Ready items enter the existing task/supervisor path. The supervisor persists a
+plan entry and plan-set revision, then leaves the task queued until Preflight
+accepts the exact plan-set and source revisions; no verdict is synthesized
+when no trusted gate caller records one. The Judge records Quality evidence for
+the exact validated patch and source revision before publication. Ready
+removal is durably observed; queued/running tasks are stopped at the gateway
+boundary and active Jobs remain pending until the supervisor confirms Job/Pod
+quiescence. Polling is authoritative; a verified Projects webhook can
+accelerate a GraphQL reconciliation but does not replace polling and is not PR
+feedback intake.
 
-## Proposals
+## Approved V1 target, open decisions, and deferrals
 
-The following entries remain proposals:
+The V1 decision record sets one parent task per issue and treats retries as
+revisions. That behavior is not evidence of current implementation. Full
+domain-plan aggregation and evaluator policy remain open.
 
-- CF-P01–CF-P22, including domain planning, gate contracts, state ownership,
-  human role boundaries, retry/rework policy, repository merge policy, the
-  ready authority, the external Model Gateway, and Kubernetes/runtime topology.
-- Temporal/Dapr/Kubernetes Jobs remains **not yet selected**.
-- PR comment/webhook provider callbacks remain **CF-P04 / CF-P12 / NOT
-  IMPLEMENTED**.
-- Merge, close, review-thread resolution, and project status reconciliation
-  remain prohibited Code Factory actions.
+Provider-neutral intake, PR callbacks/feedback triage, multitenancy, Model
+Gateway implementation, Temporal, and merge/close actions are deferred from
+the MVP. The GitHub Projects webhook is only a reconciliation trigger, not a
+provider-neutral adapter or PR callback. No V1 implementation or live
+acceptance is claimed.
 
 Role boundaries are:
 
@@ -77,6 +86,8 @@ Role boundaries are:
 
 ## Cross-repository links
 
+- Current workflow and boundaries: [Durable Issue Workflow](durable-issue-workflow.md)
+- Current source and implementation gaps: [Durable Issue Workflow Plan](durable-issue-workflow-plan.md)
 - Infrastructure context: [infra-codefactory architecture](../../../infra-codefactory/docs/design/codefactory-infrastructure-architecture.md)
 - Inference context: [inference-platform design](../../../inference-platform/docs/design/inference-in-codefactory-context.md)
 - Organization deployment: [infra-codefactory organization rollouts](../../../infra-codefactory/docs/organization-rollouts.md)

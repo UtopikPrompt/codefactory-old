@@ -2,11 +2,10 @@
 
 **Status:** **HISTORICAL/SUPERSEDED**. Approved for validation on 2026-10-10;
 retained for architectural history, not as the current API or runtime contract.
-**CURRENT source:** gateway-owned task v7 uses a gateway DB,
-read-only GitHub Projects Ready reconciliation, supervisor-signed RS256 task
-capabilities, and separate supervisor/worker routes.
-**TARGET/UNKNOWN:** provider-neutral `github-service` and PR callback behavior are
-not defined by this historical document.
+The task-v7 endpoint descriptions below are historical source snapshots, not
+current contracts. See the [current source overview](codefactory-overview.md)
+and [durable workflow](durable-issue-workflow.md). Current gateway task state is
+schema v10. Provider-neutral intake and PR callbacks are deferred from MVP.
 
 > This document started life as a WIP design that needed your sign-off. It has now
 > been **approved** (content sign-off, 2026-10-10) but **is not being built**. The
@@ -121,7 +120,7 @@ accepted for processing.
 
 ##### Endpoints
 
-| Method | Endpoint | CURRENT v7 purpose |
+| Method | Endpoint | Historical v7 source-snapshot purpose |
 | --- | --- | --- |
 | `POST` | `/api/v1/projects/ready/reconcile` | OIDC- or management-authorized, read-only GraphQL poll of the configured Project; durably record snapshots and admit Ready issues. |
 | `POST` | `/api/v1/tasks/{task_id}/retry` | Explicitly retry an eligible failed task through the existing task lineage. |
@@ -162,19 +161,20 @@ by the supervisor; the gateway mounts only the public key.
 
 ##### Validation and status
 
-Current task status is `queued`, `running`, `completed`, or `failed`. A Ready
-reconciliation response means only that the poll was recorded and tasks were
-admitted; it does not imply completion. Task v7
-does not create per-task Secret objects or expose a cleanup route.
+At the historical v7 source snapshot, task status was `queued`, `running`,
+`completed`, or `failed`. A Ready reconciliation response meant only that the
+poll was recorded and tasks were admitted; it did not imply completion. That
+snapshot did not create per-task Secret objects or expose a cleanup route.
 
 The repository must be supplied explicitly; it is not inferred from environment configuration.
 
 ##### Related endpoints
 
-- **`GET /api/v1/tasks/{task_id}`** — poll the supervisor-owned task status.
-  The gateway returns the current durable state; when available, it includes
-  the selected result and PR details. Candidate evaluation and status updates
-  are owned by the supervisor, not submitted as a worker final-evaluation call.
+- **`GET /api/v1/tasks/{task_id}`** — at the historical v7 snapshot, poll the
+  supervisor-owned task status. The gateway returned the durable state; when
+  available, it included the selected result and PR details. Candidate
+  evaluation and status updates were owned by the supervisor, not submitted as
+  a worker final-evaluation call.
 
   ```
   {task_id, status, result, pull_request_url}
@@ -183,7 +183,7 @@ The repository must be supplied explicitly; it is not inferred from environment 
   Operational events may record planning, validation, retry, and review detail,
   but the task status itself is limited to the four values above.
 
-##### Task flow (CURRENT v7 source)
+##### Task flow (historical v7 source snapshot)
 
 ```mermaid
 sequenceDiagram

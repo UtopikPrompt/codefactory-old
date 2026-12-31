@@ -17,7 +17,10 @@ LangGraph workflow -> GitHub branch/PR and configured reviewer request. Issue
 `opened`, `reopened`, and `assigned` events do not spawn tasks. The workflow
 accepts `reconcile_ready` or `retry`. The gateway automatically polls the
 configured Project at `githubProjects.pollIntervalSeconds` (default 60 seconds);
-manual reconciliation remains available for an immediate poll.
+manual reconciliation remains available for an immediate poll. A GitHub
+Projects webhook HMAC-verifies and identifies a delivery, then triggers
+authoritative GraphQL reconciliation; polling remains authoritative. This is
+not PR-feedback intake.
 Gateway validation assigns role `doc` when an issue has a `Documentation`
 label (case-insensitive), otherwise `coder`; callers cannot choose the role.
 Labels do not determine Ready eligibility.
@@ -150,28 +153,35 @@ the sealed Bearer task capability through the result route. Reports return 200
 only after persistence. The worker retries delivery and exits unsuccessfully if persistence is not
 acknowledged; an old generic 202 response is not treated as success.
 
-SQLite v7 uses `TASK_DB_PATH` (chart path `/data/tasks/tasks-v3.sqlite3`),
-`journal_mode=DELETE`,
+Gateway task-database schema v10 uses `TASK_DB_PATH` (chart path
+`/data/tasks/tasks-v3.sqlite3`), `journal_mode=DELETE`,
 and transactional claims. Helm mounts a ReadWriteOnce PVC and uses one gateway replica
 with Recreate; use local/block-backed storage with SQLite-compatible locking, not an
 unsuitable shared network filesystem. Follow the [safe SQLite backup procedure](multi-repository-migration-plan.md#secrets-state-and-cutover-procedure).
-Version 3 databases migrate transactionally through v4, v5, v6, and v7; pre-v3 databases
-still fail closed. Existing gate records from before the v5 gate contract remain
+Fresh databases use schema v10; version 3 databases migrate transactionally
+through versions 4–10. Unsupported versions fail closed. Database schema
+version is distinct from the task API route version `/api/v1`. Existing gate
+records from before the v5 gate contract remain
 auditable but are not accepted for execution or publication.
-The v6-to-v7 migration removes caller-supplied feedback disposition records and
-the unused module registry after preserving their references/configuration digests
-in the audit ledger; raw summaries are not copied. No live comment ingestion or
-module-adapter registration is implied.
+The v6-to-v7 migration removed caller-supplied feedback disposition records and
+the unused module registry after preserving their references/configuration
+digests in the audit ledger; raw summaries are not copied. The later migrations
+add webhook-delivery state and revision-bound task planning/gate data. The
+Projects webhook is a reconciliation trigger, not PR-comment/review intake.
+No module-adapter registration is implied.
 Terminal results are immutable: identical repeated reports are accepted, conflicting
 reports return 409.
 Duplicate Ready reconciliation reuses the recorded task without creating another
 parent. Reopened or materially changed issues retain a new snapshot linked to the
 same task; they do not create a second parent.
 A failed task replay returns 409; it does not silently start another attempt.
-The supervisor persists a plan and keeps its task queued until a Preflight
-`ACCEPT` matches that plan digest; no verdict is synthesized when no evaluator
-is configured. The Judge records patch-bound Quality evidence, and the gateway
-will not issue a publishing token or accept completion without matching `PASS`.
+The database stores immutable task-source, task-plan-entry, and plan-set
+revisions. The current workflow produces one task-plan entry; multi-domain
+aggregation is not implemented. The supervisor keeps the task queued until
+Preflight `ACCEPT` matches the exact plan-set and source revisions; no verdict
+is synthesized. The Judge records Quality evidence for the exact validated
+patch and source revision, and the gateway will not issue a publishing token,
+publish a PR, or accept completion without matching `PASS`.
 After a successful Project poll observes Ready revocation/removal, queued/running
 tasks are failed with an auditable `ready-revoked` event. Running tasks create a
 durable cancellation request; the supervisor requests Job deletion and checks
@@ -189,11 +199,14 @@ checks that this is still the persisted generation and the issue is still Ready;
 a superseded or stale generation cannot create a retry. See
 [task lifecycle](credential-separation.md#task-lifecycle).
 
-Terminal worker and supervisor results are persisted directly in gateway-owned
-task-state v7. There is no post-result credential cleanup or label/comment
-projection. The task capability expires by JWT lifetime, while GitHub installation
-tokens retain GitHub's independent expiry. Partial-restore ownership, older
-database replacement, and the v3-to-v7 migrations are described in the migration guide.
+Terminal worker and supervisor results are persisted directly in the
+gateway-owned task database. There is no post-result credential cleanup or
+label/comment projection; the Projects webhook does not process PR feedback.
+The approved V1 target specifies one parent per issue with retries as revisions,
+which is not the current source retry behavior. The task capability expires by JWT lifetime, while GitHub installation tokens
+retain GitHub's independent expiry. Partial-restore ownership, older
+database replacement, and database migration history are described in the
+historical migration guide.
 
 Supervisor dispatch failures follow the signed transition and terminal-result path;
 the supervisor owns Job creation, not intake. A worker killed before reporting

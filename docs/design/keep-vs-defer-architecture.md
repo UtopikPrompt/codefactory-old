@@ -1,12 +1,13 @@
 # Repo-local minimal architecture note
 
 **Status: HISTORICAL/SUPERSEDED.** Retained as first-build guidance, not as the
-current implementation specification. **CURRENT source:**
-the resident supervisor, bounded workers, pinned role catalog, gateway-owned task
-v7, Ready reconciliation, and RS256 capability flow supersede this note's
-generic runtime description.
-Provider-neutral `github-service` and PR callback behavior remain
-**TARGET/UNKNOWN**.
+current implementation specification. The task-v7 reference below is a
+historical source snapshot, not the current schema. **CURRENT source:** the
+resident supervisor, bounded workers, pinned role catalog, gateway task schema
+v10, Ready reconciliation, and RS256 capability flow supersede this note's
+generic runtime description. See the [current source overview](codefactory-overview.md)
+and [durable workflow](durable-issue-workflow.md). Provider-neutral intake,
+Model Gateway implementation, and PR callbacks are deferred from MVP.
 
 This document is a repo-local implementation note. It does not replace the
 source-of-truth design attachment and is intentionally more conservative: it

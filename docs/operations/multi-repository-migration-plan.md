@@ -1,9 +1,12 @@
 # Multi-Repository Migration Plan
 
-**Status:** Historical/superseded migration proposal, 2026-10-23. Documentation
-only, not approval to execute. Superseded task-credential assumptions below are
-retained only where needed to describe compatibility risk; gateway-owned v7
-source now uses RS256 task capabilities and an external task-capability SecretRef.
+**Status:** **HISTORICAL/SUPERSEDED** migration proposal, 2026-10-23.
+Documentation only, not approval to execute or current cutover authority.
+Superseded task-credential and version assumptions below are retained only as
+historical context. Current source uses gateway task-database schema v10 and
+RS256 task capabilities; see [credential separation](credential-separation.md)
+and the [durable workflow](../design/durable-issue-workflow.md). Verify current
+source and separately authorized Infra procedures before any operational use.
 
 **Execution scope clarification (2026-10-23):** The current K3s node is
 non-production, its existing runtime state is disposable, and it will be
